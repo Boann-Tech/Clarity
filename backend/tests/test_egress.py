@@ -122,3 +122,42 @@ def test_build_pool_uses_validating_backend():
     pool = egress.build_pool()
     assert isinstance(pool, httpcore.AsyncConnectionPool)
     assert isinstance(pool._network_backend, egress.PublicOnlyBackend)
+
+
+@pytest.mark.parametrize("address", [
+    "::ffff:10.0.0.5",        # IPv4-mapped, private
+    "::ffff:169.254.169.254", # IPv4-mapped, link-local metadata endpoint
+    "64:ff9b::a00:5",         # NAT64 well-known prefix wrapping 10.0.0.5
+    "64:ff9b::7f00:1",        # NAT64 wrapping 127.0.0.1
+    "2002:0a00:0005::",       # 6to4 wrapping 10.0.0.5
+    "::10.0.0.5",             # deprecated IPv4-compatible, private
+])
+def test_rejects_ipv6_embedding_private_ipv4(address):
+    resolver = asyncio.run(_resolver({"example.com": _infos(address)}))
+    with pytest.raises(egress.BlockedHostError):
+        asyncio.run(egress.resolve_public_ips("example.com", resolver=resolver))
+
+
+@pytest.mark.parametrize("address", [
+    "::ffff:93.184.216.34",
+    "64:ff9b::5db8:d822",     # NAT64 wrapping 93.184.216.34
+])
+def test_accepts_ipv6_embedding_public_ipv4(address):
+    resolver = asyncio.run(_resolver({"example.com": _infos(address)}))
+    result = asyncio.run(egress.resolve_public_ips("example.com", resolver=resolver))
+    assert result == [str(ipaddress.ip_address(address))]
+
+
+@pytest.mark.parametrize("address,expected", [
+    ("::ffff:10.0.0.5", "10.0.0.5"),
+    ("64:ff9b::a00:5", "10.0.0.5"),
+    ("2002:0a00:0005::", "10.0.0.5"),
+    ("::10.0.0.5", "10.0.0.5"),
+    ("2606:2800:220:1::1", None),
+    ("93.184.216.34", None),
+    ("::", None),
+    ("::1", None),
+])
+def test_embedded_ipv4_unwraps_every_embedding_form(address, expected):
+    result = egress.embedded_ipv4(ipaddress.ip_address(address))
+    assert (str(result) if result is not None else None) == expected

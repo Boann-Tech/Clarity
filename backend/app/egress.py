@@ -26,6 +26,33 @@ class BlockedHostError(Exception):
     """Raised when a host cannot be dialled because it is not public."""
 
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+
+def embedded_ipv4(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address an IPv6 address transports, if any.
+
+    Covers IPv4-mapped (::ffff:0:0/96), 6to4 (2002::/16), the NAT64
+    well-known prefix (64:ff9b::/96) and the deprecated IPv4-compatible
+    range (::/96, excluding :: and ::1). Each of these can smuggle a private
+    IPv4 target past an `is_global` check on the outer IPv6 address.
+    """
+    if not isinstance(address, ipaddress.IPv6Address):
+        return None
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if address in _NAT64_WELL_KNOWN or (
+        address in _IPV4_COMPATIBLE and address not in {ipaddress.IPv6Address("::"), ipaddress.IPv6Address("::1")}
+    ):
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return None
+
+
 async def _default_resolver(host: str) -> list[tuple[Any, ...]]:
     return await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
 
@@ -46,6 +73,9 @@ async def resolve_public_ips(host: str, resolver: Resolver | None = None) -> lis
             raise BlockedHostError(f"unparseable DNS answer for {host}") from exc
         if not address.is_global:
             raise BlockedHostError(f"non-public DNS answer for {host}")
+        inner = embedded_ipv4(address)
+        if inner is not None and not inner.is_global:
+            raise BlockedHostError(f"non-public embedded IPv4 in DNS answer for {host}")
         addresses.append(str(address))
     if not addresses:
         raise BlockedHostError(f"no DNS answers for {host}")
