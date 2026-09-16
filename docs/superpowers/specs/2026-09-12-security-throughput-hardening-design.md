@@ -187,6 +187,7 @@ It posts `{ claims }` to `${normalizedBackendUrl}/api/check/batch` with the auth
 ## Security Notes
 
 - The pinned connection removes the TOCTOU the previous README documented; the README residual note is updated to describe the pinning and its remaining limits (no IP allowlist beyond global-scope, private-DNS answers rejected).
+- Accepted egress residuals: the guard unwraps IPv4-mapped, 6to4, IPv4-compatible and NAT64 well-known-prefix (64:ff9b::/96) addresses and rejects any that embed a non-public IPv4. It does not unwrap ISATAP (`...:0:5efe:a.b.c.d` under an arbitrary global prefix) or NAT64 network-specific prefixes (RFC 6052 /32 to /64). Both only reach a private IPv4 target when the deployment network itself runs that gateway, and an ISATAP or custom-prefix answer for a curated domain is not a realistic DNS response. Recorded as accepted risk on 2026-09-16.
 - The AnyIO delegate import is private httpcore API; the direct `httpcore>=1.0,<2` pin bounds the exposure, and `test_egress.py` fails loudly if the backend contract changes.
 - Hash-pinned installs remove version-substitution risk in Docker/CI.
 - Batch endpoint keeps the same optional bearer token; it does not widen the trust boundary (same validation per claim, same rate accounting).
