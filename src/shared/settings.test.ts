@@ -120,6 +120,34 @@ describe("applyBatchOutcome", () => {
     expect(results[1].checkedAt).toBe("2026-09-16T00:00:00.000Z")
   })
 
+  it("matches results to claims by claim text when the backend returns them out of order", () => {
+    // Positional trust: if the backend ever reorders or drops a result, the
+    // verdicts must not attach to the wrong claims.
+    const results = applyBatchOutcome(chunk, {
+      results: [
+        { claim: chunk[1], assessment: { verdict: "supported", confidence: 0.8, explanation: "Unemployment did rise." }, citations: [citation] },
+        { claim: chunk[0], assessment: { verdict: "contradicted", confidence: 0.9, explanation: "CPI rose." }, citations: [citation] },
+      ],
+    }, now)
+    expect(results.map((r) => r.claim)).toEqual(chunk)
+    expect(results[0].verdict).toBe("contradicted")
+    expect(results[0].explanation).toBe("CPI rose.")
+    expect(results[1].verdict).toBe("supported")
+    expect(results[1].explanation).toBe("Unemployment did rise.")
+  })
+
+  it("marks a claim unverified when the backend dropped its result rather than borrowing a neighbour's", () => {
+    const results = applyBatchOutcome(chunk, {
+      results: [
+        { claim: chunk[1], assessment: { verdict: "supported", confidence: 0.8, explanation: "Unemployment did rise." }, citations: [citation] },
+      ],
+    }, now)
+    expect(results[0].claim).toBe(chunk[0])
+    expect(results[0].verdict).toBe("unverified")
+    expect(results[1].claim).toBe(chunk[1])
+    expect(results[1].verdict).toBe("supported")
+  })
+
   it("falls back to the claim text and unverified when a result is missing", () => {
     const results = applyBatchOutcome(chunk, { results: [] }, now)
     expect(results.map((r) => r.claim)).toEqual(chunk)

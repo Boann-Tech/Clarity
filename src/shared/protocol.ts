@@ -351,8 +351,19 @@ export function applyBatchOutcome(
   now: () => string = () => new Date().toISOString(),
 ): ClaimCheck[] {
   if (outcome && "results" in outcome) {
+    // Match by claim text first so a reordered or dropped result cannot
+    // attach a verdict to the wrong claim. Fall back to position only when
+    // the positional result is not claimed by text by any claim in the chunk
+    // (a backend that echoes normalised rather than original text).
+    const byClaim = new Map<string, BatchCheckResponse["results"][number]>()
+    for (const raw of outcome.results) {
+      if (raw?.claim) byClaim.set(String(raw.claim), raw)
+    }
+    const chunkClaims = new Set(chunk)
     return chunk.map((claim, index) => {
-      const raw = outcome.results[index]
+      const positional = outcome.results[index]
+      const raw = byClaim.get(claim)
+        ?? (positional && !chunkClaims.has(String(positional.claim)) ? positional : undefined)
       return assessmentFromResponse({
         claim: String(raw?.claim ?? claim),
         verdict: String(raw?.assessment?.verdict ?? "unverified"),
