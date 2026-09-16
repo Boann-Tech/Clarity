@@ -291,3 +291,20 @@ def test_rate_limiter_evicts_stale_keys(monkeypatch):
     asyncio.run(limiter.allow("c", 10, 100))
 
     assert set(limiter._events) == {"c"}
+
+
+def test_rate_limiter_max_keys_zero_does_not_raise():
+    limiter = SlidingWindowLimiter(max_keys=0)
+    assert asyncio.run(limiter.allow("a", 10, 100)) is True
+    assert asyncio.run(limiter.allow("b", 10, 100)) is True
+    assert len(limiter._events) == 1
+
+
+def test_rate_limiter_rejected_new_key_does_not_evict_existing_key():
+    limiter = SlidingWindowLimiter(max_keys=1)
+    assert asyncio.run(limiter.allow("existing", 10, 100)) is True
+    # A brand-new key asking for more than the whole minute budget is rejected
+    # and must leave the existing key's state untouched.
+    assert asyncio.run(limiter.allow_many("newcomer", 11, 10, 100)) is False
+    assert list(limiter._events) == ["existing"]
+    assert len(limiter._events["existing"]) == 1

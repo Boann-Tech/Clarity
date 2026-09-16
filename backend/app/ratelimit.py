@@ -22,7 +22,8 @@ logger = logging.getLogger("clarity.ratelimit")
 
 class SlidingWindowLimiter:
     def __init__(self, max_keys: int = 10_000) -> None:
-        self.max_keys = max_keys
+        # At least one key must fit, otherwise every request would evict itself.
+        self.max_keys = max(1, max_keys)
         self._events: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = asyncio.Lock()
 
@@ -34,28 +35,35 @@ class SlidingWindowLimiter:
             self._events.popitem(last=False)
 
     async def allow_many(self, key: str, count: int, per_minute: int, per_hour: int) -> bool:
-        """Check capacity for `count` events and append them atomically."""
+        """Check capacity for `count` events and append them atomically.
+
+        A new key is only inserted (and an LRU key only evicted) once the
+        request has been accepted, so a rejected newcomer cannot displace
+        another client's window.
+        """
         if count <= 0:
             return True
         now = time.monotonic()
         async with self._lock:
             self._evict_stale(now)
             events = self._events.get(key)
-            if events is None:
+            is_new = events is None
+            if is_new:
                 events = deque()
-                if len(self._events) >= self.max_keys:
-                    self._events.popitem(last=False)
-                self._events[key] = events
             else:
                 self._events.move_to_end(key)
-            while events and now - events[0] > 3600:
-                events.popleft()
+                while events and now - events[0] > 3600:
+                    events.popleft()
             minute_count = sum(1 for ts in events if now - ts <= 60)
             if minute_count + count > per_minute or len(events) + count > per_hour:
-                if not events:
+                if not is_new and not events:
                     self._events.pop(key, None)
                 return False
             events.extend([now] * count)
+            if is_new:
+                while len(self._events) >= self.max_keys:
+                    self._events.popitem(last=False)
+                self._events[key] = events
             return True
 
     async def allow(self, key: str, per_minute: int, per_hour: int) -> bool:
