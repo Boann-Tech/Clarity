@@ -210,13 +210,13 @@ Key design decisions:
 git clone https://github.com/boanntech/clarity
 cd clarity
 npm install
-npm test          # 29 tests — extension, runs in under a second
+npm test          # 32 tests — extension, runs in under a second
 npm run build     # → dist/
 
 # Backend tests:
 cd backend
 pip install -r requirements-dev.txt
-python3 -m pytest -q    # 188 tests — backend
+python3 -m pytest -q    # 190 tests — backend
 ```
 
 Then load in Chrome:
