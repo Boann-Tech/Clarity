@@ -169,3 +169,50 @@ def test_retrieve_evidence_multi_fetches_overlapping_url_once(monkeypatch):
     # One classify_passages call across all merged sources, not one per query.
     assert classify_calls == [3]
     assert sorted(c["url"] for c in citations) == sorted(fetch_calls)
+
+
+def test_fetch_page_requests_identity_encoding_on_every_hop(monkeypatch):
+    redirect = FakeStreamResponse(status_code=302, headers={"location": "https://www.bbc.com/news/story"})
+    page = FakeStreamResponse(body=b"<html>final</html>")
+    pool = use_pool(monkeypatch, FakePool([redirect, page]))
+    assert _run(evidence.fetch_page("https://www.reuters.com/story")) is not None
+    assert len(pool.headers_seen) == 2
+    for headers in pool.headers_seen:
+        assert headers["Accept-Encoding"] == "identity"
+
+
+def test_fetch_page_retry_with_browser_headers_keeps_identity_encoding(monkeypatch):
+    forbidden = FakeStreamResponse(status_code=403)
+    page = FakeStreamResponse(body=b"<html>ok</html>")
+    pool = use_pool(monkeypatch, FakePool([forbidden, page]))
+    assert _run(evidence.fetch_page("https://www.bbc.com/news/story")) is not None
+    assert pool.headers_seen[1]["Accept-Encoding"] == "identity"
+    assert pool.headers_seen[1]["User-Agent"].startswith("Mozilla/5.0")
+
+
+def test_fetch_page_rejects_unsolicited_compressed_body(monkeypatch):
+    page = FakeStreamResponse(
+        headers={"content-type": "text/html", "content-encoding": "gzip"},
+        body=b"\x1f\x8b\x08\x00not really gzip",
+    )
+    use_pool(monkeypatch, FakePool([page]))
+    assert _run(evidence.fetch_page("https://www.bbc.com/news/story")) is None
+
+
+def test_fetch_page_accepts_explicit_identity_encoding(monkeypatch):
+    page = FakeStreamResponse(headers={"content-type": "text/html", "content-encoding": "identity"})
+    use_pool(monkeypatch, FakePool([page]))
+    assert _run(evidence.fetch_page("https://www.bbc.com/news/story")) is not None
+
+
+def test_fetch_page_survives_pool_close_failure(monkeypatch):
+    class ExplodingClosePool(FakePool):
+        async def aclose(self):
+            self.closed = True
+            raise RuntimeError("close failed")
+
+    pool = use_pool(monkeypatch, ExplodingClosePool([FakeStreamResponse(body=b"<html>ok</html>")]))
+    fetched = _run(evidence.fetch_page("https://www.bbc.com/news/story"))
+    assert fetched is not None
+    assert "ok" in fetched.html
+    assert pool.closed is True

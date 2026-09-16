@@ -437,10 +437,16 @@ def _decode_body(body: bytes, headers: dict[str, str]) -> str:
 
 
 async def _request(pool, url: str, headers: dict[str, str], max_bytes: int):
-    """One validated hop. Returns (status, headers, body_or_None)."""
+    """One validated hop. Returns (status, headers, body_or_None).
+
+    Always asks for an uncompressed body: httpcore does not decode content
+    encodings, so a compressed payload would otherwise reach _decode_body as
+    raw bytes.
+    """
     timeout = settings.fetch_timeout
     extensions = {"timeout": {"connect": timeout, "read": timeout, "write": timeout, "pool": timeout}}
-    async with pool.stream("GET", url, headers=headers, extensions=extensions) as response:
+    hop_headers = {**headers, "Accept-Encoding": "identity"}
+    async with pool.stream("GET", url, headers=hop_headers, extensions=extensions) as response:
         status = response.status
         response_headers = {
             key.decode("latin-1").lower(): value.decode("latin-1")
@@ -497,6 +503,10 @@ async def fetch_page(url: str) -> FetchedPage | None:
             if "text/html" not in content_type and "text/plain" not in content_type:
                 logger.info("fetch_page: rejecting %r — content-type=%r", current, content_type)
                 return None
+            content_encoding = headers.get("content-encoding", "identity").strip().lower()
+            if content_encoding not in {"", "identity"}:
+                logger.info("fetch_page: rejecting %r — unsolicited content-encoding=%r", current, content_encoding)
+                return None
             if classify_domain(current).tier not in CURATED_TIERS:
                 logger.info("fetch_page: rejecting %r — redirected to a non-curated domain", current)
                 return None
@@ -509,7 +519,10 @@ async def fetch_page(url: str) -> FetchedPage | None:
         logger.warning("fetch_page: %r raised during fetch: %s", current, _err(e))
         return None
     finally:
-        await pool.aclose()
+        try:
+            await pool.aclose()
+        except Exception as e:  # noqa: BLE001 - closing must never mask the fetch outcome
+            logger.warning("fetch_page: pool close failed for %r: %s", current, _err(e))
 
 
 def extract_text_from_html(html: str, max_chars: int = 8000) -> str:
