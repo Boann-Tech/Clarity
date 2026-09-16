@@ -130,6 +130,27 @@ describe("assessmentFromResponse", () => {
     expect(assessment.explanation).not.toContain("not recognised")
   })
 
+  it("preserves the backend's explanation for an unverified verdict with no citations", () => {
+    // Regression: the empty-citation gate is a safety net for a supported or
+    // contradicted verdict that arrives without evidence. A backend that has
+    // already said "unverified" and explained why must not have that reason
+    // replaced with the generic placeholder.
+    const assessment = assessmentFromResponse({
+      claim: "The Pitt is up for 25 Emmys.",
+      verdict: "unverified",
+      confidence: 0,
+      explanation: "No sources could be retrieved; the search providers returned nothing for this claim.",
+      citations: [],
+      checkedAt: "2026-06-20T10:00:00Z",
+    })
+
+    expect(assessment.verdict).toBe("unverified")
+    expect(assessment.confidence).toBe(0)
+    expect(assessment.explanation).toBe(
+      "No sources could be retrieved; the search providers returned nothing for this claim.",
+    )
+  })
+
   it("falls back to a generic explanation only for a truly unrecognised verdict string", () => {
     const assessment = assessmentFromResponse({
       claim: "Inflation was 2.3% in May 2026.",

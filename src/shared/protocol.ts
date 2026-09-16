@@ -152,20 +152,20 @@ export function assessmentFromResponse(raw: RawClaimResponse): ClaimCheck {
   if (raw.verdict === "not_checkable") {
     verdict = "not_checkable"
     explanation = "Not a checkable factual claim."
+  } else if (raw.verdict === "unverified") {
+    // A legitimate backend verdict (e.g. only secondary-news sources, or no
+    // sources at all) - not a garbage/unrecognised string. Keep the backend's
+    // own explanation whether or not citations are present: the empty-citation
+    // gate below exists to downgrade a verdict that claims evidence it does not
+    // have, and an unverified verdict claims nothing.
+    verdict = "unverified"
+    explanation = raw.explanation || "The available evidence was insufficient for a verdict."
   } else if (citations.length === 0) {
     verdict = "unverified"
     explanation = "No validated citations could be retrieved for this claim."
   } else if (raw.verdict === "misleading" && citations.length < 2) {
     verdict = "unverified"
     explanation = "A misleading verdict requires at least two independent sources."
-  } else if (raw.verdict === "unverified") {
-    // A legitimate backend verdict (e.g. only secondary-news sources, no
-    // primary/fact-check source) — not a garbage/unrecognised string. Keep
-    // the backend's own explanation instead of falling through to the
-    // generic "not recognised" message below, which is meant only for a
-    // truly unexpected verdict value.
-    verdict = "unverified"
-    explanation = raw.explanation || "The available evidence was insufficient for a verdict."
   } else if (["supported", "contradicted", "misleading"].includes(raw.verdict)) {
     verdict = raw.verdict as Verdict
     explanation = raw.explanation || `Assessment based on ${citations.length} source(s).`
