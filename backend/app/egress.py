@@ -39,6 +39,10 @@ def embedded_ipv4(
     well-known prefix (64:ff9b::/96) and the deprecated IPv4-compatible
     range (::/96, excluding :: and ::1). Each of these can smuggle a private
     IPv4 target past an `is_global` check on the outer IPv6 address.
+
+    This helper is only a sound guard when paired with the outer `is_global`
+    check in `resolve_public_ips`: it deliberately returns None for `::` and
+    `::1`, which that check already rejects.
     """
     if not isinstance(address, ipaddress.IPv6Address):
         return None

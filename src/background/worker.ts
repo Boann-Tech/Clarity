@@ -177,8 +177,14 @@ async function checkClaims(checkableClaims: string[]): Promise<ClaimCheck[]> {
       chunkClaims(pending, 10).map(async (chunk) => {
         const outcome = await fetchBatchAssessments(chunk, settings)
         const results = applyBatchOutcome(chunk, outcome)
+        // Only cache real backend answers. Offline / rejected outcomes are
+        // transient and must be retried on the next check, not pinned for
+        // CACHE_TTL_MS.
+        const cacheable = outcome !== null && "results" in outcome
         chunk.forEach((claim, index) => {
-          claimCache.set(claim, { result: results[index], timestamp: Date.now() })
+          if (cacheable) {
+            claimCache.set(claim, { result: results[index], timestamp: Date.now() })
+          }
           resolved.set(claim, results[index])
         })
       }),

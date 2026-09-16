@@ -404,9 +404,14 @@ async def check_batch(
             for claim, indices in pending.items():
                 group.create_task(run(claim, indices))
     except ExceptionGroup as failures:
-        # All-or-nothing by design (see plan ruling): surface the first
-        # pipeline failure with its original type so FastAPI's HTTPException
-        # handling still applies, and let TaskGroup's cancellation of the
-        # remaining siblings stand.
-        raise failures.exceptions[0] from failures
+        # All-or-nothing by design: surface one pipeline failure with its
+        # original type so FastAPI's HTTPException handling still applies.
+        # Prefer an HTTPException if any claim raised one, so a deliberate
+        # 4xx is never masked by an unrelated 500 that happened to finish
+        # first; TaskGroup has already cancelled the remaining siblings.
+        first = next(
+            (exc for exc in failures.exceptions if isinstance(exc, HTTPException)),
+            failures.exceptions[0],
+        )
+        raise first from failures
     return BatchCheckResponse(request_id=request_id, results=[r for r in results if r is not None])

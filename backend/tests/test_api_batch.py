@@ -138,6 +138,8 @@ def test_batch_failure_cancels_sibling_pipelines(monkeypatch, llm_enabled):
     client tears down orphaned tasks at the end of every request, which
     would hide the difference between gather (leaves siblings running) and
     TaskGroup (cancels and awaits them before the exception propagates).
+    The sibling_started event pins the ordering explicitly, so the test
+    does not rely on the failing task happening to yield before raising.
     """
     import asyncio
 
@@ -153,10 +155,13 @@ def test_batch_failure_cancels_sibling_pipelines(monkeypatch, llm_enabled):
     failing = "Inflation fell to 2 percent in 2024."
     slow = "Unemployment rose to 9 percent in 2024."
     observed = {"cancelled": False}
+    sibling_started_holder: dict[str, asyncio.Event] = {}
 
     async def racing_retrieve(claim, *_args, **_kwargs):
         if claim == failing:
+            await sibling_started_holder["event"].wait()
             raise RuntimeError("pipeline exploded")
+        sibling_started_holder["event"].set()
         await asyncio.sleep(5)
         return await _fake_retrieve()
 
@@ -175,6 +180,8 @@ def test_batch_failure_cancels_sibling_pipelines(monkeypatch, llm_enabled):
     monkeypatch.setattr(main, "_check_normalized", observing_check)
 
     async def scenario():
+        # Must be created inside the running loop.
+        sibling_started_holder["event"] = asyncio.Event()
         request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
         batch = BatchCheckRequest(claims=[failing, slow])
         with pytest.raises(RuntimeError, match="pipeline exploded"):
@@ -184,6 +191,48 @@ def test_batch_failure_cancels_sibling_pipelines(monkeypatch, llm_enabled):
         return observed["cancelled"]
 
     assert asyncio.run(scenario()) is True
+
+
+def test_batch_prefers_http_exception_from_failed_group(monkeypatch, llm_enabled):
+    """A deliberate 4xx from one claim must not be masked by an unrelated 500.
+
+    Both branches raise synchronously on their first step (no await at
+    all), so both exceptions are collected into the group before
+    TaskGroup's call_soon-scheduled cancellation callback ever runs;
+    RuntimeError is deliberately first in claim order, to prove that the
+    HTTPException preference in check_batch is what picks it over
+    completion order.
+    """
+    import asyncio
+
+    from fastapi import HTTPException, Request
+
+    from app.models import BatchCheckRequest
+
+    monkeypatch.setattr(config.settings, "rate_limit_per_minute", 10)
+    monkeypatch.setattr(config.settings, "rate_limit_per_hour", 100)
+    monkeypatch.setattr(config.settings, "api_token", None)
+    _stub_llm(monkeypatch)
+
+    generic = "Inflation fell to 2 percent in 2024."
+    http_error = "Unemployment rose to 9 percent in 2024."
+
+    async def failing_check(single, claim, *args):
+        if claim == generic:
+            raise RuntimeError("generic")
+        raise HTTPException(status_code=422, detail="bad claim")
+
+    monkeypatch.setattr(main, "_check_normalized", failing_check)
+
+    async def scenario():
+        request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+        batch = BatchCheckRequest(claims=[generic, http_error])
+        with pytest.raises(HTTPException) as exc_info:
+            await main.check_batch(batch, request, None)
+        return exc_info.value
+
+    exc = asyncio.run(scenario())
+    assert exc.status_code == 422
 
 
 def test_batch_charges_only_uncached_claims_in_mixed_request(monkeypatch, llm_enabled):
