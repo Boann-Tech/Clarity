@@ -9,7 +9,7 @@
   </p>
   <p align="center">
     <img src="https://img.shields.io/badge/version-0.1.0-blue.svg" alt="Version" />
-    <img src="https://img.shields.io/badge/tests-182%20passing-green.svg" alt="Tests" />
+    <img src="https://img.shields.io/badge/tests-217%20passing-green.svg" alt="Tests" />
     <img src="https://img.shields.io/badge/Chrome-MV3-yellow.svg" alt="MV3" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey.svg" alt="License" />
   </p>
@@ -91,6 +91,7 @@ docker run --env-file backend/.env -p 8080:8080 clarity-backend
 
 ```bash
 cd backend
+python3.12 -m pip install pip-tools
 python3.12 -m piptools compile --generate-hashes --output-file requirements.txt requirements.in
 python3.12 -m piptools compile --generate-hashes --allow-unsafe --output-file requirements-dev.txt requirements-dev.in
 ```
@@ -168,7 +169,7 @@ Models that reject `max_tokens` (some newer OpenAI models) can use `CLARITY_LLM_
 ### API security
 
 - **Optional bearer token:** set `CLARITY_API_TOKEN` on the backend, then paste the same value into the extension's Settings **Backend token** field. When configured, `/api/check` and `/api/check/batch` require `Authorization: Bearer <token>` and return 401 otherwise.
-- **Rate limits:** `CLARITY_RATE_LIMIT` requests per minute (default 60) and `CLARITY_RATE_LIMIT_HOUR` requests per hour (default 500), per client IP; exceeding them returns 429. Cache hits are free — only uncached claims consume units, so a first scan of a 10-claim page costs 10 units and the defaults are sized for it. The extension checks uncached claims in `POST /api/check/batch` requests of at most 10 claims each (a scan of up to 20 claims makes at most two requests, 120 s budget per batch); a batch charges one unit per uncached claim and returns 429 if it would exceed the configured limits, so no per-claim request fan-out and no partial charging.
+- **Rate limits:** `CLARITY_RATE_LIMIT` requests per minute (default 60) and `CLARITY_RATE_LIMIT_HOUR` requests per hour (default 500), per client IP; exceeding them returns 429. Cache hits are free — only uncached claims consume units, so a first scan of a 10-claim page costs 10 units and the defaults are sized for it. The extension checks uncached claims in `POST /api/check/batch` requests of at most 10 claims each (a scan of up to 20 claims makes at most two requests, 120 s budget per batch); a batch charges one unit per uncached claim and returns 429 if it would exceed the configured limits, so there is no per-claim request fan-out. Each batch request is charged and accepted or refused as a unit; a scan larger than 10 claims is sent as two independent batch requests, so the second can be refused with 429 after the first has been charged and answered.
 - **Behind a reverse proxy:** by default the client IP used for rate limiting is the direct socket peer, so a proxy in front of Clarity would make every client share one bucket (the proxy's IP). Set `CLARITY_TRUSTED_PROXY_HOPS` to the number of trusted proxies in front of Clarity (usually `1`) to read the real client IP from `X-Forwarded-For` instead. Only raise this for a header your own infrastructure sets — trusting more hops than actually exist lets a client spoof its rate-limit identity.
 - **Deploy extension and backend together:** the extension now uses `POST /api/check/batch`. A new extension pointed at a backend that predates the batch route will report an HTTP 404 error per claim and mark it Unverified — it never fabricates a verdict. Upgrade both sides together.
 - **Response cache:** `CLARITY_CACHE_TTL` seconds (default 1800) controls how long checked-claim responses are cached.
@@ -209,13 +210,13 @@ Key design decisions:
 git clone https://github.com/boanntech/clarity
 cd clarity
 npm install
-npm test          # 20 tests — extension, runs in ~190ms
+npm test          # 29 tests — extension, runs in under a second
 npm run build     # → dist/
 
 # Backend tests:
 cd backend
 pip install -r requirements-dev.txt
-python3 -m pytest -q    # 162 tests — backend
+python3 -m pytest -q    # 188 tests — backend
 ```
 
 Then load in Chrome:
