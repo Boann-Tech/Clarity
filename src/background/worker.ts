@@ -12,14 +12,13 @@
  * verdict requires at least one fetched and validated citation URL.
  */
 
-import type { PagePayload, ClaimCheck, Citation, AppSettings } from "../shared/protocol.js"
+import type { PagePayload, ClaimCheck, AppSettings } from "../shared/protocol.js"
 import {
   DEFAULT_SETTINGS,
-  assessmentFromResponse,
+  applyBatchOutcome,
   chunkClaims,
   extractCandidates,
   fetchBatchAssessments,
-  mapTier,
   resolveSettings,
   selectCheckableClaims,
 } from "../shared/protocol.js"
@@ -139,7 +138,7 @@ async function getPagePayloadForTab(tabId: number): Promise<PagePayload> {
 
 /* ───────── Verification pipeline ───────── */
 
-async function handlePageCheck(payload: PagePayload, maxClaims = 10): Promise<{ claims: ClaimCheck[]; error?: string }> {
+async function handlePageCheck(payload: PagePayload, maxClaims = 10): Promise<{ claims: ClaimCheck[] }> {
   const candidates = extractCandidates(payload)
   const limit = Math.min(Math.max(maxClaims, 1), 20)
   const checkableClaims = selectCheckableClaims(candidates, limit)
@@ -150,7 +149,7 @@ async function handlePageCheck(payload: PagePayload, maxClaims = 10): Promise<{ 
 // verbatim: it skips extractCandidates/selectCheckableClaims entirely,
 // since the user explicitly chose this exact text rather than Clarity
 // guessing it's checkable from page-scan heuristics.
-async function handleSingleClaimCheck(claimText: string): Promise<{ claims: ClaimCheck[]; error?: string }> {
+async function handleSingleClaimCheck(claimText: string): Promise<{ claims: ClaimCheck[] }> {
   const trimmed = claimText.trim().slice(0, 500)
   if (!trimmed) return { claims: [] }
   return { claims: await checkClaims([trimmed]) }
@@ -177,55 +176,14 @@ async function checkClaims(checkableClaims: string[]): Promise<ClaimCheck[]> {
     await Promise.all(
       chunkClaims(pending, 10).map(async (chunk) => {
         const outcome = await fetchBatchAssessments(chunk, settings)
-        if (outcome && "results" in outcome) {
-          chunk.forEach((claim, index) => {
-            const raw = outcome.results[index]
-            const result = assessmentFromResponse({
-              claim: String(raw?.claim ?? claim),
-              verdict: String(raw?.assessment?.verdict ?? "unverified"),
-              confidence: Number(raw?.assessment?.confidence ?? 0),
-              explanation: String(raw?.assessment?.explanation ?? "No validated citations could be retrieved for this claim."),
-              citations: mapBackendCitations(raw?.citations ?? []),
-              checkedAt: String(raw?.checked_at ?? new Date().toISOString()),
-            })
-            claimCache.set(claim, { result, timestamp: Date.now() })
-            resolved.set(claim, result)
-          })
-        } else {
-          const explanation = outcome && "error" in outcome
-            ? `The Clarity backend rejected the request (${outcome.error}). Check the backend URL/token in Settings.`
-            : "Offline — the Clarity backend could not be reached. Check your connection or backend URL in Settings."
-          for (const claim of chunk) {
-            const result = assessmentFromResponse({
-              claim,
-              verdict: "unverified",
-              confidence: 0,
-              explanation,
-              citations: [],
-              checkedAt: new Date().toISOString(),
-            })
-            claimCache.set(claim, { result, timestamp: Date.now() })
-            resolved.set(claim, result)
-          }
-        }
+        const results = applyBatchOutcome(chunk, outcome)
+        chunk.forEach((claim, index) => {
+          claimCache.set(claim, { result: results[index], timestamp: Date.now() })
+          resolved.set(claim, results[index])
+        })
       }),
     )
   }
 
   return checkableClaims.map((claim) => resolved.get(claim)!)
-}
-
-/* ───────── Evidence retrieval via backend API ───────── */
-
-function mapBackendCitations(backendCitations: Array<Record<string, unknown>>): Citation[] {
-  return backendCitations
-    .filter((c) => c.url && typeof c.url === "string" && c.url.startsWith("http"))
-    .map((c) => ({
-      title: String(c.title ?? "Untitled"),
-      publisher: String(c.publisher ?? c.tier ?? "unknown"),
-      url: String(c.url),
-      publishedDate: String(c.published_date ?? c.publishedDate ?? ""),
-      snippet: String(c.snippet ?? "").slice(0, 800),
-      sourceTier: mapTier(String(c.tier ?? "secondary_news")),
-    }))
 }

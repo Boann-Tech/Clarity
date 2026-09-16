@@ -265,10 +265,16 @@ export async function testBackendConnection(url: string, token: string): Promise
 
 /* ───────── Batch claim-check contract (extension → backend) ───────── */
 
+/**
+ * Split claims into consecutive chunks of at most `size`. The caller owns
+ * the backend's 10-claim cap; this helper only slices. A non-positive or
+ * fractional size is coerced to at least 1 so the loop always terminates.
+ */
 export function chunkClaims(claims: string[], size = 10): string[][] {
+  const step = Math.max(1, Math.floor(size))
   const chunks: string[][] = []
-  for (let index = 0; index < claims.length; index += size) {
-    chunks.push(claims.slice(index, index + size))
+  for (let index = 0; index < claims.length; index += step) {
+    chunks.push(claims.slice(index, index + step))
   }
   return chunks
 }
@@ -283,12 +289,12 @@ export interface BatchCheckResponse {
 }
 
 /**
- * Check up to ten claims in a single backend request.
+ * Post one chunk of claims to the backend's batch route.
  *
- * Returns the batch results in input order, an `{ error }` marker for a
- * non-ok HTTP response, or null when the backend could not be reached.
- * A single 120 s budget covers the whole batch; callers must not fan out
- * per-claim requests.
+ * Does not enforce the backend's 10-claim cap; callers must chunk with
+ * `chunkClaims` first. Returns the batch results in input order, an
+ * `{ error }` marker for a non-ok HTTP response, or null when the backend
+ * could not be reached. A single 120 s budget covers the whole chunk.
  */
 export async function fetchBatchAssessments(
   claims: string[],
@@ -309,4 +315,71 @@ export async function fetchBatchAssessments(
   } catch {
     return null
   }
+}
+
+export function mapBackendCitations(backendCitations: Array<Record<string, unknown>>): Citation[] {
+  return backendCitations
+    .filter((c) => c.url && typeof c.url === "string" && c.url.startsWith("http"))
+    .map((c) => ({
+      title: String(c.title ?? "Untitled"),
+      publisher: String(c.publisher ?? c.tier ?? "unknown"),
+      url: String(c.url),
+      publishedDate: String(c.published_date ?? c.publishedDate ?? ""),
+      snippet: String(c.snippet ?? "").slice(0, 800),
+      sourceTier: mapTier(String(c.tier ?? "secondary_news")),
+    }))
+}
+
+export const OFFLINE_EXPLANATION =
+  "Offline — the Clarity backend could not be reached. Check your connection or backend URL in Settings."
+
+export function BACKEND_REJECTED_EXPLANATION(error: string): string {
+  return `The Clarity backend rejected the request (${error}). Check the backend URL/token in Settings.`
+}
+
+/**
+ * Turn one chunk's batch outcome into a ClaimCheck per claim, in chunk order.
+ *
+ * A successful outcome is mapped by position; a missing entry degrades to an
+ * unverified result for that claim. A rejected or unreachable chunk marks
+ * every claim in it unverified with the matching explanation, and never
+ * affects any other chunk.
+ */
+export function applyBatchOutcome(
+  chunk: string[],
+  outcome: BatchCheckResponse | { error: string } | null,
+  now: () => string = () => new Date().toISOString(),
+): ClaimCheck[] {
+  if (outcome && "results" in outcome) {
+    return chunk.map((claim, index) => {
+      const raw = outcome.results[index]
+      return assessmentFromResponse({
+        claim: String(raw?.claim ?? claim),
+        verdict: String(raw?.assessment?.verdict ?? "unverified"),
+        confidence: Number(raw?.assessment?.confidence ?? 0),
+        explanation: String(raw?.assessment?.explanation ?? "No validated citations could be retrieved for this claim."),
+        citations: mapBackendCitations(raw?.citations ?? []),
+        checkedAt: String(raw?.checked_at ?? now()),
+      })
+    })
+  }
+  const explanation = outcome && "error" in outcome
+    ? BACKEND_REJECTED_EXPLANATION(outcome.error)
+    : OFFLINE_EXPLANATION
+  // Built directly rather than via assessmentFromResponse: that function's
+  // citation gate unconditionally overwrites the explanation with a generic
+  // "no validated citations" message whenever citations is empty, which
+  // would silently discard the offline/rejected explanation below. This
+  // result has no citations by construction and its explanation is a known
+  // trusted string, not raw content that needs the gate's sanitisation.
+  return chunk.map((claim) => ({
+    claim,
+    checkability: "checkable",
+    verdict: "unverified",
+    confidence: 0,
+    explanation,
+    citations: [],
+    needsHumanReview: true,
+    checkedAt: now(),
+  }))
 }

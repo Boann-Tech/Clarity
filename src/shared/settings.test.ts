@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest"
 import {
   DEFAULT_SETTINGS,
+  applyBatchOutcome,
   assessPageUrl,
   chunkClaims,
   fetchBatchAssessments,
   isHostMatch,
+  mapBackendCitations,
   mergeHistory,
   normalizeBackendUrl,
   resolveSettings,
@@ -86,5 +88,81 @@ describe("chunkClaims", () => {
     expect(chunkClaims(Array.from({ length: 25 }, (_, i) => `claim ${i}`))).toHaveLength(3)
     expect(chunkClaims(Array.from({ length: 25 }, (_, i) => `claim ${i}`)).map((c) => c.length)).toEqual([10, 10, 5])
     expect(chunkClaims([], 10)).toEqual([])
+  })
+
+  it("never loops forever on a non-positive or fractional size", () => {
+    expect(chunkClaims(["a", "b", "c"], 0)).toEqual([["a"], ["b"], ["c"]])
+    expect(chunkClaims(["a", "b", "c"], -5)).toEqual([["a"], ["b"], ["c"]])
+    expect(chunkClaims(["a", "b", "c"], 2.9)).toEqual([["a", "b"], ["c"]])
+  })
+})
+
+describe("applyBatchOutcome", () => {
+  const now = () => "2026-09-16T00:00:00.000Z"
+  const chunk = ["Inflation fell to 2 percent in 2024.", "Unemployment rose to 9 percent in 2024."]
+  const citation = { title: "CPI", publisher: "BLS", url: "https://www.bls.gov/cpi/", tier: "primary", published_date: "2024-12-31", snippet: "CPI-U rose 2.9%." }
+
+  it("maps successful results by position and keeps backend verdicts", () => {
+    const results = applyBatchOutcome(chunk, {
+      results: [
+        { claim: chunk[0], assessment: { verdict: "contradicted", confidence: 0.9, explanation: "CPI rose." }, citations: [citation], checked_at: "2026-01-01T00:00:00Z" },
+        // A citation is present so the verdict gate keeps the backend's own
+        // explanation instead of the generic "no validated citations" text.
+        { claim: chunk[1], assessment: { verdict: "unverified", confidence: 0, explanation: "Only secondary sources." }, citations: [citation] },
+      ],
+    }, now)
+    expect(results).toHaveLength(2)
+    expect(results[0].verdict).toBe("contradicted")
+    expect(results[0].citations[0].sourceTier).toBe("primary")
+    expect(results[0].checkedAt).toBe("2026-01-01T00:00:00Z")
+    expect(results[1].verdict).toBe("unverified")
+    expect(results[1].explanation).toBe("Only secondary sources.")
+    expect(results[1].checkedAt).toBe("2026-09-16T00:00:00.000Z")
+  })
+
+  it("falls back to the claim text and unverified when a result is missing", () => {
+    const results = applyBatchOutcome(chunk, { results: [] }, now)
+    expect(results.map((r) => r.claim)).toEqual(chunk)
+    expect(results.every((r) => r.verdict === "unverified")).toBe(true)
+  })
+
+  it("marks every claim in a rejected chunk with the backend error", () => {
+    const results = applyBatchOutcome(chunk, { error: "HTTP 429" }, now)
+    expect(results).toHaveLength(2)
+    for (const result of results) {
+      expect(result.verdict).toBe("unverified")
+      expect(result.explanation).toBe("The Clarity backend rejected the request (HTTP 429). Check the backend URL/token in Settings.")
+      expect(result.needsHumanReview).toBe(true)
+    }
+  })
+
+  it("marks every claim in an unreachable chunk as offline", () => {
+    const results = applyBatchOutcome(chunk, null, now)
+    expect(results[0].explanation).toBe("Offline — the Clarity backend could not be reached. Check your connection or backend URL in Settings.")
+    expect(results[1].explanation).toBe(results[0].explanation)
+  })
+
+  it("isolates a failed chunk from a successful sibling chunk", () => {
+    const good = applyBatchOutcome([chunk[0]], {
+      results: [{ claim: chunk[0], assessment: { verdict: "supported", confidence: 0.8, explanation: "ok" }, citations: [citation] }],
+    }, now)
+    const bad = applyBatchOutcome([chunk[1]], { error: "HTTP 500" }, now)
+    expect(good[0].verdict).toBe("supported")
+    expect(bad[0].verdict).toBe("unverified")
+    expect(bad[0].explanation).toContain("HTTP 500")
+  })
+})
+
+describe("mapBackendCitations", () => {
+  it("drops citations without an http url and maps tiers", () => {
+    const mapped = mapBackendCitations([
+      { title: "A", url: "https://a.example", tier: "fact_check" },
+      { title: "B", url: "javascript:alert(1)", tier: "primary" },
+      { title: "C", tier: "primary" },
+      { title: "D", url: "https://d.example", tier: "blog" },
+    ])
+    expect(mapped.map((c) => c.title)).toEqual(["A", "D"])
+    expect(mapped[0].sourceTier).toBe("fact_check")
+    expect(mapped[1].sourceTier).toBe("secondary_news")
   })
 })
