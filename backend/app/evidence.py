@@ -448,10 +448,14 @@ async def _request(pool, url: str, headers: dict[str, str], max_bytes: int):
     hop_headers = {**headers, "Accept-Encoding": "identity"}
     async with pool.stream("GET", url, headers=hop_headers, extensions=extensions) as response:
         status = response.status
-        response_headers = {
-            key.decode("latin-1").lower(): value.decode("latin-1")
-            for key, value in response.headers
-        }
+        # Join repeated fields as a comma list (RFC 9110 5.3) rather than
+        # keeping the last one, so a second Content-Encoding header cannot
+        # hide a compressed body behind a trailing "identity".
+        response_headers: dict[str, str] = {}
+        for key, value in response.headers:
+            name = key.decode("latin-1").lower()
+            text = value.decode("latin-1")
+            response_headers[name] = f"{response_headers[name]}, {text}" if name in response_headers else text
         chunks: list[bytes] = []
         total = 0
         async for chunk in response.aiter_stream():
@@ -503,8 +507,9 @@ async def fetch_page(url: str) -> FetchedPage | None:
             if "text/html" not in content_type and "text/plain" not in content_type:
                 logger.info("fetch_page: rejecting %r — content-type=%r", current, content_type)
                 return None
-            content_encoding = headers.get("content-encoding", "identity").strip().lower()
-            if content_encoding not in {"", "identity"}:
+            content_encoding = headers.get("content-encoding", "identity")
+            codings = {token.strip().lower() for token in content_encoding.split(",")}
+            if not codings <= {"", "identity"}:
                 logger.info("fetch_page: rejecting %r — unsolicited content-encoding=%r", current, content_encoding)
                 return None
             if classify_domain(current).tier not in CURATED_TIERS:

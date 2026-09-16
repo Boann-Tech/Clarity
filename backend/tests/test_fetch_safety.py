@@ -199,6 +199,17 @@ def test_fetch_page_rejects_unsolicited_compressed_body(monkeypatch):
     assert _run(evidence.fetch_page("https://www.bbc.com/news/story")) is None
 
 
+def test_fetch_page_rejects_compressed_body_hidden_behind_duplicate_encoding_header(monkeypatch):
+    # Two Content-Encoding headers: a dict-based header map keeps only the
+    # last one, so a gzip body would slip past the identity check.
+    page = FakeStreamResponse(
+        headers=[("content-type", "text/html"), ("content-encoding", "gzip"), ("content-encoding", "identity")],
+        body=b"\x1f\x8b\x08\x00not really gzip",
+    )
+    use_pool(monkeypatch, FakePool([page]))
+    assert _run(evidence.fetch_page("https://www.bbc.com/news/story")) is None
+
+
 def test_fetch_page_accepts_explicit_identity_encoding(monkeypatch):
     page = FakeStreamResponse(headers={"content-type": "text/html", "content-encoding": "identity"})
     use_pool(monkeypatch, FakePool([page]))

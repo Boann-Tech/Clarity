@@ -4,10 +4,10 @@
 class FakeStreamResponse:
     def __init__(self, status_code=200, headers=None, body=b"<html>ok</html>"):
         self.status = status_code
-        self.headers = [
-            (key.encode("latin-1"), value.encode("latin-1"))
-            for key, value in (headers or {"content-type": "text/html"}).items()
-        ]
+        if headers is None:
+            headers = {"content-type": "text/html"}
+        pairs = headers.items() if isinstance(headers, dict) else headers
+        self.headers = [(key.encode("latin-1"), value.encode("latin-1")) for key, value in pairs]
         self._body = body
 
     async def aiter_stream(self):
