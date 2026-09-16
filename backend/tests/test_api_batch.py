@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app import config, main
@@ -128,3 +129,109 @@ def test_batch_requires_token(monkeypatch):
     monkeypatch.setattr(config.settings, "api_token", "secret")
     body = {"claims": ["Inflation fell to 2 percent in 2024."]}
     assert _client().post("/api/check/batch", json=body).status_code == 401
+
+
+def test_batch_failure_cancels_sibling_pipelines(monkeypatch, llm_enabled):
+    """All-or-nothing batches must cancel the surviving pipelines promptly.
+
+    Runs check_batch directly rather than through TestClient: the test
+    client tears down orphaned tasks at the end of every request, which
+    would hide the difference between gather (leaves siblings running) and
+    TaskGroup (cancels and awaits them before the exception propagates).
+    """
+    import asyncio
+
+    from fastapi import Request
+
+    from app.models import BatchCheckRequest
+
+    monkeypatch.setattr(config.settings, "rate_limit_per_minute", 10)
+    monkeypatch.setattr(config.settings, "rate_limit_per_hour", 100)
+    monkeypatch.setattr(config.settings, "api_token", None)
+    _stub_llm(monkeypatch)
+
+    failing = "Inflation fell to 2 percent in 2024."
+    slow = "Unemployment rose to 9 percent in 2024."
+    observed = {"cancelled": False}
+
+    async def racing_retrieve(claim, *_args, **_kwargs):
+        if claim == failing:
+            raise RuntimeError("pipeline exploded")
+        await asyncio.sleep(5)
+        return await _fake_retrieve()
+
+    monkeypatch.setattr(main, "retrieve_evidence_multi", racing_retrieve)
+
+    original_check = main._check_normalized
+
+    async def observing_check(single, claim, *args):
+        try:
+            return await original_check(single, claim, *args)
+        except asyncio.CancelledError:
+            if claim == slow:
+                observed["cancelled"] = True
+            raise
+
+    monkeypatch.setattr(main, "_check_normalized", observing_check)
+
+    async def scenario():
+        request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+        batch = BatchCheckRequest(claims=[failing, slow])
+        with pytest.raises(RuntimeError, match="pipeline exploded"):
+            await main.check_batch(batch, request, None)
+        # Read the flag before asyncio.run shuts the loop down; loop shutdown
+        # would cancel a still-pending sibling and mask the difference.
+        return observed["cancelled"]
+
+    assert asyncio.run(scenario()) is True
+
+
+def test_batch_charges_only_uncached_claims_in_mixed_request(monkeypatch, llm_enabled):
+    monkeypatch.setattr(config.settings, "rate_limit_per_minute", 2)
+    monkeypatch.setattr(config.settings, "rate_limit_per_hour", 100)
+    monkeypatch.setattr(config.settings, "api_token", None)
+    monkeypatch.setattr(config.settings, "cache_ttl_seconds", 60)
+    monkeypatch.setattr(main, "retrieve_evidence_multi", _fake_retrieve)
+    _stub_llm(monkeypatch)
+
+    cached = "Inflation fell to 2 percent in 2024."
+    fresh = "Unemployment rose to 9 percent in 2024."
+    extra = "GDP grew by 1 percent in 2024."
+
+    # 1 unit: warms the cache for `cached`.
+    assert _client().post("/api/check", json={"claim": cached}).status_code == 200
+    # Must charge 1 unit (for `fresh`), not 2 — total now 2 of 2.
+    mixed = _client().post("/api/check/batch", json={"claims": [cached, fresh]})
+    assert mixed.status_code == 200
+    assert [r["claim"] for r in mixed.json()["results"]] == [cached, fresh]
+    # Budget is exhausted exactly; one more uncached claim is rejected.
+    assert _client().post("/api/check/batch", json={"claims": [extra]}).status_code == 429
+    # But an all-cached batch is still free.
+    assert _client().post("/api/check/batch", json={"claims": [cached, fresh]}).status_code == 200
+
+
+def test_batch_returns_not_checkable_for_unfactual_claim(monkeypatch, llm_enabled):
+    import app.llm as llm
+
+    monkeypatch.setattr(config.settings, "rate_limit_per_minute", 10)
+    monkeypatch.setattr(config.settings, "rate_limit_per_hour", 100)
+    monkeypatch.setattr(config.settings, "api_token", None)
+    monkeypatch.setattr(main, "retrieve_evidence_multi", _fake_retrieve)
+    _stub_llm(monkeypatch)
+
+    opinion = "This policy is terrible and everyone knows it."
+    factual = "Inflation fell to 2 percent in 2024."
+
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+        "normalized_claim": claim,
+        "checkable": claim != opinion,
+        "search_queries": [claim] if claim != opinion else [],
+    })
+
+    response = _client().post("/api/check/batch", json={"claims": [opinion, factual]})
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert results[0]["claim"] == opinion
+    assert results[0]["assessment"]["verdict"] == "not_checkable"
+    assert results[0]["citations"] == []
+    assert results[1]["assessment"]["verdict"] == "supported"

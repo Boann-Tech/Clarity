@@ -1,8 +1,10 @@
 """Clarity API — FastAPI application.
 
 Endpoints:
-  POST /api/check    — Check a factual claim against curated evidence sources
-  GET  /api/health   — Health check
+  POST /api/check        — Check a factual claim against curated evidence sources
+  POST /api/check/batch  — Check 1–10 claims in one request (ordered results,
+                           cache-first, one rate-limit unit per uncached claim)
+  GET  /api/health       — Health check
 
 Evidence-first invariant is enforced at the serialisation boundary:
 no verdict without at least one qualifying citation URL.
@@ -397,5 +399,14 @@ async def check_batch(
             for index in indices:
                 results[index] = result
 
-    await asyncio.gather(*(run(claim, indices) for claim, indices in pending.items()))
+    try:
+        async with asyncio.TaskGroup() as group:
+            for claim, indices in pending.items():
+                group.create_task(run(claim, indices))
+    except ExceptionGroup as failures:
+        # All-or-nothing by design (see plan ruling): surface the first
+        # pipeline failure with its original type so FastAPI's HTTPException
+        # handling still applies, and let TaskGroup's cancellation of the
+        # remaining siblings stand.
+        raise failures.exceptions[0] from failures
     return BatchCheckResponse(request_id=request_id, results=[r for r in results if r is not None])
