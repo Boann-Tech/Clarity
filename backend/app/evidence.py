@@ -1,9 +1,9 @@
 """Evidence retrieval — search, fetch, and extract relevant passages.
 
 Phases:
-  1. DuckDuckGo search (no API key, rate-limited, free)
-  2. Page fetch + text extraction
-  3. Passage relevance scoring
+  1. Direct figures from official APIs (BLS, World Bank), and web search
+  2. Page fetch, on curated domains only
+  3. Selection of the passage that bears on the claim (text.py)
   4. Source tiering via sources.py
 """
 
@@ -20,8 +20,10 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import defusedxml.ElementTree as ET
 import httpx
 from app.config import settings
+from app.connectors import MONTHS, month_in, search_factcheck_org, search_world_bank, years_in
 from app.egress import build_pool
-from app.sources import classify_domain, deduplicate_and_rank, tier_weight
+from app.sources import classify_domain, deduplicate_and_rank, url_host
+from app.text import extract_text_from_html, find_passage
 
 logger = logging.getLogger("clarity.evidence")
 
@@ -72,8 +74,17 @@ def parse_ddg_results(html: str, max_results: int) -> list[dict]:
     return results
 
 
+# Once DuckDuckGo answers with a challenge it keeps doing so for a while.
+# Asking again for every query of every claim only adds delay.
+DDG_COOLDOWN_SECONDS = 600
+_ddg_blocked_until = 0.0
+
+
 async def search_ddg(query: str, max_results: int = 10) -> list[dict]:
     """Search DuckDuckGo via the lite API (no API key needed)."""
+    global _ddg_blocked_until
+    if time.monotonic() < _ddg_blocked_until:
+        return []
     url = "https://lite.duckduckgo.com/lite/"
     headers = {
         "User-Agent": settings.user_agent,
@@ -94,14 +105,13 @@ async def search_ddg(query: str, max_results: int = 10) -> list[dict]:
                     "treating as 0 results, not an error",
                     resp.status_code, query[:60],
                 )
+                _ddg_blocked_until = time.monotonic() + DDG_COOLDOWN_SECONDS
                 return []
             resp.raise_for_status()
     except Exception as e:
         logger.warning("DDG search failed for %r: %s", query[:60], _err(e))
         return []
 
-    if resp.status_code != 200 or "duckduckgo.com" not in str(resp.url):
-        return []
     results = parse_ddg_results(resp.text, max_results)
     logger.info("DDG search: %d result(s) for %r", len(results), query[:60])
     return results
@@ -232,27 +242,67 @@ async def search_serpapi(query: str, max_results: int = 10) -> list[dict]:
     return results
 
 
-US_MARKERS = re.compile(r"\b(?:u\.?s\.?a?|united states|american)\b", re.IGNORECASE)
-INFLATION_MARKERS = re.compile(r"\b(?:inflation|cpi|consumer price)\b", re.IGNORECASE)
+async def search_searxng(query: str, max_results: int = 10) -> list[dict]:
+    """Search a self-hosted SearXNG instance: broad web search with no key.
+
+    The instance must allow JSON output (`search.formats` in its settings).
+    """
+    if not settings.searxng_url:
+        return []
+    try:
+        # SearXNG waits for several engines, so it is slower than one API.
+        async with httpx.AsyncClient(timeout=max(settings.fetch_timeout, 15)) as client:
+            response = await client.get(
+                f"{settings.searxng_url.rstrip('/')}/search",
+                params={"q": query, "format": "json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except Exception as e:
+        logger.warning("SearXNG search failed for %r: %s", query[:60], _err(e))
+        return []
+    results = [
+        {
+            "title": item.get("title", ""),
+            "url": item.get("url", ""),
+            "snippet": item.get("content", ""),
+            "source": "searxng",
+        }
+        for item in payload.get("results", [])
+        if item.get("url")
+    ][:max_results]
+    logger.info("SearXNG search: %d result(s) for %r", len(results), query[:60])
+    if not results and payload.get("unresponsive_engines"):
+        logger.warning("SearXNG found nothing and its engines are failing: %s", payload["unresponsive_engines"])
+    return results
+
+
+US_MARKERS = re.compile(r"\b(?-i:US)\b|\bU\.S\.|\b(?:usa|united states|american?)\b", re.IGNORECASE)
+INFLATION_MARKERS = re.compile(r"\b(?:inflation|cpi|consumer prices?)\b", re.IGNORECASE)
+# The Act shares a name with the statistic and nothing else.
+NOT_INFLATION = re.compile(r"\binflation reduction act\b", re.IGNORECASE)
 
 
 async def search_bls_cpi(claim: str) -> list[dict]:
-    """Retrieve US CPI-U annual evidence directly from the public BLS API.
+    """US consumer price inflation straight from the public BLS API.
 
-    This narrow connector bypasses generic search for US inflation claims and
-    returns a source card backed by BLS's CPI-U series (CUUR0000SA0).
+    Inflation is quoted for a month, as a year's peak, or as a year-end
+    figure, and these differ widely (2022: 9.1% in June, 6.5% in December).
+    The evidence states every one of them that applies, each labelled, so a
+    true claim about one is never set against a figure for another.
     """
-    if not US_MARKERS.search(claim) or not INFLATION_MARKERS.search(claim):
+    subject = NOT_INFLATION.sub(" ", claim)
+    if not US_MARKERS.search(subject) or not INFLATION_MARKERS.search(subject):
         return []
 
-    years = [int(value) for value in re.findall(r"\b(20\d{2})\b", claim)]
-    end_year = max(years) if years else datetime.now(timezone.utc).year - 1
-    start_year = max(1948, end_year - 1)
+    this_year = datetime.now(timezone.utc).year
+    years = [year for year in years_in(claim) if year <= this_year]
+    year = max(years) if years else this_year
     try:
         async with httpx.AsyncClient(timeout=settings.fetch_timeout) as client:
             response = await client.get(
                 "https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0",
-                params={"startyear": str(start_year), "endyear": str(end_year)},
+                params={"startyear": str(year - 2), "endyear": str(year)},
                 headers={"User-Agent": settings.user_agent},
             )
             response.raise_for_status()
@@ -266,31 +316,49 @@ async def search_bls_cpi(claim: str) -> list[dict]:
             logger.info("BLS CPI API returned status=%r, not evidence for this claim", payload.get("status"))
             return []
         series = payload.get("Results", {}).get("series", [])
-        data = series[0].get("data", []) if series else []
-        values = {
-            int(point["year"]): point["value"]
-            for point in data
-            if point.get("period") == "M12" and point.get("value") not in {None, "-"}
+        index = {
+            (int(point["year"]), int(point["period"][1:])): float(point["value"])
+            for point in (series[0].get("data", []) if series else [])
+            if point.get("period") in {f"M{month:02d}" for month in range(1, 13)}
+            and point.get("value") not in {None, "-"}
         }
-        if end_year not in values or start_year not in values:
-            return []
-        current = float(values[end_year])
-        prior = float(values[start_year])
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return []
-    annual_change = ((current - prior) / prior) * 100
-    snippet = (
-        f"BLS CPI-U (not seasonally adjusted) was {current:.3f} in December {end_year}, "
-        f"compared with {prior:.3f} in December {start_year}: a {annual_change:.1f}% "
-        f"year-over-year increase."
-    )
-    logger.info("BLS CPI direct connector matched — returning primary-source evidence, skipping generic search")
+
+    rates = {
+        (y, month): (value - index[y - 1, month]) / index[y - 1, month] * 100
+        for (y, month), value in index.items()
+        if (y - 1, month) in index
+    }
+    if not rates:
+        return []
+    if not years:
+        year = max(rates)[0]
+    in_year = {month: rate for (y, month), rate in rates.items() if y == year}
+    if not in_year:
+        return []
+
+    def describe(month: int) -> str:
+        return f"{MONTHS[month - 1].capitalize()} {year}: {in_year[month]:.1f}% (index {index[year, month]:.3f})"
+
+    asked, latest = month_in(claim), max(in_year)
+    if asked and asked not in in_year:
+        return []
+    facts = [describe(month) for month in dict.fromkeys(filter(None, (asked, latest)))]
+    if len(in_year) == 12:
+        peak, low = max(in_year, key=in_year.get), min(in_year, key=in_year.get)
+        facts.append(f"highest in {year}: {in_year[peak]:.1f}% ({MONTHS[peak - 1].capitalize()})")
+        facts.append(f"lowest in {year}: {in_year[low]:.1f}% ({MONTHS[low - 1].capitalize()})")
+    logger.info("BLS CPI direct connector matched %r", claim[:60])
     return [{
-        "title": f"Consumer Price Index for All Urban Consumers (CPI-U), {end_year}",
-        "url": "https://www.bls.gov/cpi/",
-        "snippet": snippet,
+        "title": f"Consumer Price Index for All Urban Consumers (CPI-U), {year}",
+        "url": "https://data.bls.gov/timeseries/CUUR0000SA0",
+        "snippet": (
+            "US Bureau of Labor Statistics, CPI-U, all items, not seasonally adjusted. "
+            f"Change from the same month a year earlier. {'; '.join(facts)}."
+        ),
         "source": "bls_cpi_api",
-        "published_date": f"{end_year}-12-31",
+        "published_date": f"{year}-{latest:02d}",
         "retrieval_status": "ok",
         "relevance": 1.0,
     }]
@@ -331,6 +399,28 @@ async def search_google(query: str, max_results: int = 10) -> list[dict]:
     return results
 
 
+def broad_search_configured() -> bool:
+    """Whether a search that covers the whole web is set up, rather than only
+    the keyless fallbacks, which mostly find news.
+    """
+    return bool(
+        settings.searxng_url
+        or settings.brave_search_api_key
+        or settings.serpapi_key
+        or (settings.google_api_key and settings.google_cse_id)
+    )
+
+
+async def direct_evidence(claim: str) -> list[dict]:
+    """Figures published by official statistics APIs. These are evidence in
+    themselves, so they are never re-fetched as web pages.
+    """
+    if not settings.official_sources_enabled:
+        return []
+    found = await asyncio.gather(search_bls_cpi(claim), search_world_bank(claim), return_exceptions=True)
+    return [item for items in found if isinstance(items, list) for item in items]
+
+
 async def search_evidence(query: str, max_results: int = 10) -> list[dict]:
     """Run search across all configured backends, deduplicate by URL.
 
@@ -338,40 +428,24 @@ async def search_evidence(query: str, max_results: int = 10) -> list[dict]:
     """
     all_results: list[dict] = []
 
-    # Direct primary-source connectors run first. They bypass generic search
-    # for domains where an authoritative structured API is available.
-    direct_results = await search_bls_cpi(query)
-
-    # A direct primary connector has already supplied structured, attributable
-    # evidence. Do not dilute it with generic search results for the same
-    # narrow claim type.
-    if direct_results:
-        return direct_results[:max_results]
-
-    # Run configured discovery searches in parallel. Bing RSS remains a
-    # no-key fallback; all returned pages still pass curated-domain filtering.
+    # Run configured discovery searches in parallel. Bing News stays on as a
+    # keyless fallback; every returned page still passes curated-domain checks.
     backends: list[tuple[str, object]] = []
-    if settings.ddg_enabled:
-        backends.append(("ddg", search_ddg(query, max_results)))
+    if settings.searxng_url:
+        backends.append(("searxng", search_searxng(query, max_results)))
     if settings.google_api_key and settings.google_cse_id:
         backends.append(("google_cse", search_google(query, max_results)))
     if settings.brave_search_api_key:
         backends.append(("brave", search_brave(query, max_results)))
     if settings.serpapi_key:
         backends.append(("serpapi", search_serpapi(query, max_results)))
-    # Last-resort no-key discovery fallback. It is not used when a direct
-    # connector supplies evidence, and all results still require validation.
+    if settings.official_sources_enabled:
+        backends.append(("factcheck_org", search_factcheck_org(query)))
+    if settings.ddg_enabled:
+        backends.append(("ddg", search_ddg(query, max_results)))
     backends.append(("bing_rss", search_bing_rss(query, max_results)))
 
-    if len(backends) == 1:
-        logger.info(
-            "Only the keyless bing_rss fallback is configured — set "
-            "CLARITY_BRAVE_SEARCH_API_KEY (recommended), CLARITY_SERPAPI_KEY, "
-            "or CLARITY_GOOGLE_API_KEY/CLARITY_GOOGLE_CSE_ID for reliable search."
-        )
-
     search_results = await asyncio.gather(*(coro for _, coro in backends), return_exceptions=True)
-    all_results.extend(direct_results)
 
     per_backend_counts = {}
     for (name, _), sr in zip(backends, search_results):
@@ -398,7 +472,9 @@ async def search_evidence(query: str, max_results: int = 10) -> list[dict]:
         ", ".join(f"{name}={count}" for name, count in per_backend_counts.items()),
         len(unique),
     )
-    return unique[:max_results]
+    # Each backend is already capped. Cutting the merged list as well would
+    # drop whole backends that happen to be listed last.
+    return unique
 
 
 # ── Page fetching ──
@@ -530,78 +606,6 @@ async def fetch_page(url: str) -> FetchedPage | None:
             logger.warning("fetch_page: pool close failed for %r: %s", current, _err(e))
 
 
-def extract_text_from_html(html: str, max_chars: int = 8000) -> str:
-    """Extract readable text from HTML, stripping scripts, styles, nav."""
-    # Remove scripts, styles, nav, header, footer
-    for tag in r"<script[^>]*>.*?</script>", r"<style[^>]*>.*?</style>":
-        html = re.sub(tag, " ", html, flags=re.DOTALL | re.IGNORECASE)
-
-    # Remove all HTML tags
-    text = re.sub(r"<[^>]+>", " ", html)
-
-    # Collapse whitespace
-    text = re.sub(r"\s+", " ", text)
-
-    # Extract meaningful lines
-    lines = [l.strip() for l in text.split(".") if len(l.strip()) > 40]
-    text = ". ".join(lines)
-
-    return text[:max_chars]
-
-
-def extract_relevant_passage(
-    page_text: str,
-    claim: str,
-    max_chars: int = 600,
-) -> str:
-    """Find the passage in a page most relevant to the claim.
-
-    Simple approach: find sentences that share significant words with the claim.
-    """
-    if not page_text:
-        return ""
-
-    # Simple word overlap scoring
-    claim_words = set(claim.lower().split())
-    stopwords = {
-        "the", "a", "an", "is", "was", "were", "are", "be", "been",
-        "in", "on", "at", "to", "for", "of", "by", "with", "and", "or",
-        "but", "not", "it", "its", "this", "that", "these", "those",
-        "from", "as", "has", "had", "have", "do", "does", "did",
-        "will", "would", "could", "should", "may", "might", "can",
-    }
-    claim_content = claim_words - stopwords
-
-    if not claim_content:
-        # Fallback: first meaningful paragraph
-        return page_text[:max_chars]
-
-    # Split into sentences
-    sentences = re.split(r"(?<=[.!?])\s+", page_text)
-
-    best_score = 0
-    best_passage = ""
-    best_idx = 0
-
-    for i, sent in enumerate(sentences):
-        sent_words = set(sent.lower().split())
-        overlap = len(claim_content & sent_words)
-        if overlap > best_score:
-            best_score = overlap
-            best_passage = sent
-            best_idx = i
-
-    # Grab surrounding context
-    if best_score > 0:
-        start = max(0, best_idx - 1)
-        end = min(len(sentences), best_idx + 2)
-        passage = ". ".join(sentences[start:end])
-    else:
-        passage = page_text[:max_chars]
-
-    return passage[:max_chars].strip()
-
-
 def estimate_publish_date(html: str) -> str | None:
     """Try to extract a publication date from HTML meta tags."""
     patterns = [
@@ -622,10 +626,29 @@ def estimate_publish_date(html: str) -> str | None:
 
 
 PASSAGE_MIN_CHARS = 40
+# Share of the claim's terms a passage must contain to count as being about it.
+MIN_RELEVANCE = 0.2
+# FactCheck.org is matched on a few keywords, not on what the claim says. In a
+# sample of eight claims, no such page scoring below this was about the claim.
+MIN_KEYWORD_MATCH_RELEVANCE = 0.5
+KEYWORD_MATCHED_SOURCES = {"factcheck_org"}
+# Some pages always fail to load, so try a few more than are needed.
+SPARE_CANDIDATES = 4
+DIRECT_SOURCES = {"bls_cpi_api", "world_bank_api"}
+
+
+def _read_page(html: str, claim: str) -> tuple[str, float, str | None]:
+    passage, relevance = find_passage(extract_text_from_html(html), claim, settings.max_passage_chars)
+    return passage, relevance, estimate_publish_date(html)
 
 
 def _curate_search_results(search_results: list[dict]) -> list[dict]:
-    """Dedupe by URL and keep only curated-tier candidates, in order."""
+    """Dedupe by URL and keep only curated-tier candidates.
+
+    Primary and fact-check sources come first, because only they can settle a
+    verdict and only the first few candidates are fetched. Keyword-only
+    matches follow the web search's own hits. Search order is otherwise kept.
+    """
     curated: list[dict] = []
     seen_urls: set[str] = set()
     for result in search_results:
@@ -636,6 +659,10 @@ def _curate_search_results(search_results: list[dict]) -> list[dict]:
         if classify_domain(url).tier not in CURATED_TIERS:
             continue
         curated.append(result)
+    curated.sort(key=lambda result: (
+        classify_domain(result["url"]).tier == "secondary_news",
+        result.get("source") in KEYWORD_MATCHED_SOURCES,
+    ))
     logger.info(
         "curation: %d/%d search result(s) are on a curated (trusted) domain",
         len(curated), len(search_results),
@@ -647,29 +674,32 @@ async def _fetch_and_rank(claim: str, curated: list[dict], max_sources: int) -> 
     """Fetch each curated candidate once, score its most relevant passage
     against `claim`, and return the results ranked by source quality.
     """
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(6)
 
     async def build_source(result: dict) -> dict | None:
-        if result.get("source") == "bls_cpi_api":
+        if result.get("source") in DIRECT_SOURCES:
             return result.copy()
         async with semaphore:
             fetched = await fetch_page(result["url"])
         if fetched is None:
             return None
-        text = extract_text_from_html(fetched.html)
-        passage = extract_relevant_passage(text, claim)
-        if len(passage.strip()) < PASSAGE_MIN_CHARS:
+        # Parsing a large page takes long enough to stall other requests.
+        passage, relevance, published = await asyncio.to_thread(_read_page, fetched.html, claim)
+        keyword_match = result.get("source") in KEYWORD_MATCHED_SOURCES
+        needed = MIN_KEYWORD_MATCH_RELEVANCE if keyword_match else MIN_RELEVANCE
+        if len(passage) < PASSAGE_MIN_CHARS or relevance < needed:
+            logger.info("fetch: %r says nothing about this claim (relevance %.2f)", fetched.final_url, relevance)
             return None
         return {
             "title": result.get("title", "Untitled"),
             "url": fetched.final_url,
             "snippet": passage,
-            "published_date": estimate_publish_date(fetched.html),
-            "relevance": 0.6,
+            "published_date": published,
+            "relevance": relevance,
             "retrieval_status": "ok",
         }
 
-    attempted = curated[:max_sources]
+    attempted = curated[: max_sources + SPARE_CANDIDATES]
     built = await asyncio.gather(*(build_source(r) for r in attempted))
     raw_sources = [source for source in built if source is not None]
     logger.info("fetch: %d/%d candidate page(s) fetched and yielded a usable passage", len(raw_sources), len(attempted))
@@ -704,6 +734,7 @@ async def _classify_and_format(
                     ranked[idx]["relation"] = classified_p.get("relation", "context")
                     ranked[idx]["llm_confidence"] = classified_p.get("llm_confidence", 0.5)
                     ranked[idx]["reasoning"] = classified_p.get("reasoning", "")
+                    ranked[idx]["classified"] = classified_p.get("classified", True)
             before = len(ranked)
             ranked = [src for src in ranked if src.get("relation", "context") != "irrelevant"]
             logger.info("LLM classification: kept %d/%d passage(s) as relevant", len(ranked), before)
@@ -711,43 +742,49 @@ async def _classify_and_format(
             logger.warning("LLM classification failed, defaulting %d passage(s) to 'context': %s", len(ranked), _err(e))
             for src in ranked:
                 src.setdefault("relation", "context")
+                src["classified"] = False
+
+    # Evidence that takes a side is what the reader came for, so it goes first.
+    ranked.sort(key=lambda src: src.get("relation") not in {"supports", "contradicts"})
 
     now = datetime.now(timezone.utc).isoformat()
     return [
         {
             "title": src["title"],
-            "publisher": classify_domain(src["url"]).domain,
+            "publisher": url_host(src["url"]),
             "url": src["url"],
             "published_date": src.get("published_date"),
             "accessed_at": now,
             "tier": classify_domain(src["url"]).tier,
             "snippet": src["snippet"],
-            "relevance_score": round(src.get("relevance_score", 0), 2),
+            "relevance_score": round(src.get("relevance", 0.0), 2),
             "retrieval_status": src.get("retrieval_status", "ok"),
             "relation": src.get("relation", "context"),
             "llm_confidence": src.get("llm_confidence", 0.5),
             "reasoning": src.get("reasoning", ""),
+            "classified": src.get("classified", True),
         }
         for src in ranked[:max_sources]
     ]
 
 
+# Primary or fact-check pages found by web search that make a further query
+# unnecessary.
+ENOUGH_AUTHORITATIVE = 4
+
+
+def _authoritative_count(results: list[dict]) -> int:
+    # FactCheck.org is matched on keywords alone and nearly always returns
+    # something, so its hits don't show that the search went well.
+    return len({
+        result["url"] for result in results
+        if result.get("source") not in KEYWORD_MATCHED_SOURCES
+        and classify_domain(result.get("url", "")).tier in {"primary", "fact_check"}
+    })
+
+
 async def retrieve_evidence(claim: str, max_sources: int = 8, use_llm: bool = False) -> list[dict]:
-    search_results = await search_evidence(claim, max_results=15)
-    if not search_results:
-        logger.info("retrieve_evidence(%r): search returned nothing — 0 citations", claim[:80])
-        return []
-    curated = _curate_search_results(search_results)
-    if not curated:
-        logger.info("retrieve_evidence(%r): no search result was on a curated domain — 0 citations", claim[:80])
-        return []
-    ranked = await _fetch_and_rank(claim, curated, max_sources)
-    if not ranked:
-        logger.info("retrieve_evidence(%r): no candidate page could be fetched — 0 citations", claim[:80])
-        return []
-    citations = await _classify_and_format(claim, ranked, use_llm, max_sources)
-    logger.info("retrieve_evidence(%r): %d citation(s)", claim[:80], len(citations))
-    return citations
+    return await retrieve_evidence_multi(claim, [claim], max_sources, use_llm)
 
 
 async def retrieve_evidence_multi(
@@ -767,20 +804,23 @@ async def retrieve_evidence_multi(
     *before* fetching, so overlap between queries costs nothing extra, and it
     scores/classifies every passage against the original claim text rather
     than a keyword-optimised sub-query.
+
+    Later queries run only if the earlier ones found too little: searches are
+    metered on paid APIs and throttled on free ones.
     """
     queries = list(dict.fromkeys(q.strip() for q in search_queries if q and q.strip())) or [claim]
     logger.info("retrieve_evidence_multi(%r): searching %d quer(ies): %s", claim[:80], len(queries), queries)
 
-    search_result_lists = await asyncio.gather(
-        *(search_evidence(query, max_results=15) for query in queries),
-        return_exceptions=True,
-    )
-    merged: list[dict] = []
-    for query, result_list in zip(queries, search_result_lists):
-        if isinstance(result_list, list):
-            merged.extend(result_list)
-        elif isinstance(result_list, BaseException):
-            logger.warning("search_evidence raised unexpectedly for query %r: %s", query[:60], _err(result_list))
+    direct = asyncio.create_task(direct_evidence(claim))
+    found: list[dict] = []
+    for query in queries:
+        try:
+            found.extend(await search_evidence(query, max_results=15))
+        except Exception as e:  # noqa: BLE001 - another query may still succeed
+            logger.warning("search_evidence raised unexpectedly for query %r: %s", query[:60], _err(e))
+        if _authoritative_count(found) >= ENOUGH_AUTHORITATIVE:
+            break
+    merged = await direct + found
     if not merged:
         logger.info("retrieve_evidence_multi(%r): no query returned results — 0 citations", claim[:80])
         return []

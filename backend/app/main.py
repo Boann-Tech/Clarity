@@ -13,6 +13,7 @@ no verdict without at least one qualifying citation URL.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -22,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.cache import build_response_cache
 from app.config import settings
-from app.evidence import retrieve_evidence_multi
+from app.evidence import broad_search_configured, retrieve_evidence_multi
 from app.metrics import metrics
 from app.models import (
     Assessment,
@@ -35,14 +36,13 @@ from app.models import (
 )
 from app.providers import get_llm_config
 from app.ratelimit import build_rate_limiter
-from app.sources import independence_group
-from app.verdict import calculate_verdict, qualifying_citations
+from app.verdict import calculate_verdict, qualifying_citations, verdict_is_backed
 
 logger = logging.getLogger("clarity.api")
 
 app = FastAPI(
     title="Clarity API",
-    version="3.0.0",
+    version="3.1.0",
     description="Evidence-first claim verification. Uses a configured OpenAI-compatible model for claim normalization, passage classification, and verdict synthesis — always over retrieved sources.",
     docs_url="/docs",
 )
@@ -70,15 +70,27 @@ app.add_middleware(
 )
 
 
+def _token_matches(authorization: str | None) -> bool:
+    """Compare in constant time, so response timing cannot reveal the token."""
+    expected = f"Bearer {settings.api_token}".encode()
+    return hmac.compare_digest((authorization or "").encode(), expected)
+
+
 @app.get("/api/health")
-async def health():
+async def health(authorization: str | None = Header(default=None)):
+    """Liveness, plus what the extension needs to tell the user whether checks
+    can succeed: a backend with no model answers, but never reaches a verdict.
+    """
     config = get_llm_config()
     return {
         "status": "ok",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "llm_enabled": config.enabled,
+        "llm_reason": config.reason,
         "provider": config.provider,
         "model_configured": bool(config.model),
+        "broad_search": broad_search_configured(),
+        "token_accepted": not settings.api_token or _token_matches(authorization),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -122,7 +134,7 @@ async def _enforce_limits(request: Request, count: int = 1) -> None:
 async def _require_token(authorization: str | None = Header(default=None)) -> None:
     if not settings.api_token:
         return
-    if authorization != f"Bearer {settings.api_token}":
+    if not _token_matches(authorization):
         raise HTTPException(status_code=401, detail="Invalid or missing API token")
 
 
@@ -158,6 +170,11 @@ def _clean_queries(value: object, fallback: list[str]) -> list[str]:
 def _clean_tier(value: object) -> str:
     tier = _clean_text(value, 32)
     return tier if tier in {"primary", "fact_check", "secondary_news"} else "secondary_news"
+
+
+# An empty result is usually a search or network problem that will pass, so it
+# is remembered only long enough to absorb repeat clicks.
+NO_EVIDENCE_CACHE_SECONDS = 120
 
 
 async def _check_normalized(
@@ -226,8 +243,9 @@ async def _check_normalized(
         if citation.get("relation", "context") != "irrelevant"
     ]
 
-    # Step 5: Calculate verdict
-    if llm_available and citations:
+    # Step 5: Calculate verdict. Without a qualifying source the answer can
+    # only be Unverified, so the model is not asked.
+    if llm_available and qualifying_citations(citations):
         try:
             from app.llm import synthesize_verdict
 
@@ -269,25 +287,29 @@ async def _check_normalized(
         llm_limitations = []
 
     # Step 6: Evidence-first invariant — enforce at serialisation boundary
-    if assessment.verdict in (Verdict.supported, Verdict.contradicted, Verdict.misleading):
-        qualifying = qualifying_citations(citations)
-        if assessment.verdict == Verdict.misleading:
-            conflicting = [c for c in qualifying if c.get("relation") in ("supports", "contradicts")]
-            publishers = {independence_group(c.get("url", "")) for c in conflicting}
-            has_both_relations = any(
-                c.get("relation") == "supports" for c in conflicting
-            ) and any(c.get("relation") == "contradicts" for c in conflicting)
-            if len(publishers) < 2 or not has_both_relations:
-                qualifying = []
-        if not qualifying:
-            assessment = Assessment(
-                verdict=Verdict.unverified,
-                confidence=0.0,
-                explanation=(
-                    "The available evidence could not be validated against "
-                    "authoritative source requirements."
-                ),
-            )
+    if not verdict_is_backed(assessment.verdict, citations):
+        assessment = Assessment(
+            verdict=Verdict.unverified,
+            confidence=0.0,
+            explanation=(
+                "The available evidence could not be validated against "
+                "authoritative source requirements."
+            ),
+        )
+
+    # Sources were found but nothing read them. Say so: "unverified" on its own
+    # would look like a finding about the claim.
+    model_unavailable = llm_available and bool(citations) and not any(c.get("classified", True) for c in citations)
+    if citations and (model_unavailable or not llm_available) and assessment.verdict == Verdict.unverified:
+        reason = "did not respond" if model_unavailable else "is not set up on the Clarity backend"
+        assessment = Assessment(
+            verdict=Verdict.unverified,
+            confidence=0.0,
+            explanation=(
+                f"Found {len(citations)} relevant source(s), but the AI model that compares them with the claim "
+                f"{reason}. You can still read the sources below."
+            ),
+        )
 
     metrics.incr(f"verdict:{assessment.verdict.value}")
     logger.info(
@@ -298,6 +320,10 @@ async def _check_normalized(
     # Build limitations
     limitations = []
     limitations.extend(llm_limitations)
+    if model_unavailable:
+        limitations.append("model_unavailable")
+    elif not llm_available:
+        limitations.append("model_not_configured")
     if not citations:
         limitations.append("no_sources_found")
     elif not any(c.get("tier") in ("primary", "fact_check") for c in citations):
@@ -314,6 +340,7 @@ async def _check_normalized(
             accessed_at=_clean_text(c.get("accessed_at"), 64, now),
             tier=_clean_tier(c.get("tier")),
             snippet=_clean_text(c.get("snippet"), 800),
+            relation=c.get("relation") if c.get("relation") in {"supports", "contradicts"} else "context",
             relevance_score=max(0.0, min(float(c.get("relevance_score") or 0.0), 1.0)),
             retrieval_status=_clean_text(c.get("retrieval_status"), 32, "ok"),
         )
@@ -331,7 +358,11 @@ async def _check_normalized(
         limitations=sorted(set(limitations)),
         policy_version="3.0",
     )
-    await _response_cache.set(normalized_claim, response.model_dump())
+    if not model_unavailable:
+        ttl = settings.cache_ttl_seconds
+        await _response_cache.set(
+            normalized_claim, response.model_dump(), ttl if citations else min(ttl, NO_EVIDENCE_CACHE_SECONDS)
+        )
     return response
 
 

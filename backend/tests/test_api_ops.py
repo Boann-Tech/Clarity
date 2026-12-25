@@ -308,3 +308,19 @@ def test_rate_limiter_rejected_new_key_does_not_evict_existing_key():
     assert asyncio.run(limiter.allow_many("newcomer", 11, 10, 100)) is False
     assert list(limiter._events) == ["existing"]
     assert len(limiter._events["existing"]) == 1
+
+def test_health_tells_the_extension_whether_checks_can_succeed(monkeypatch):
+    monkeypatch.setattr(config.settings, "api_token", "secret-token")
+    monkeypatch.setattr(config.settings, "searxng_url", None)
+    client = TestClient(app)
+
+    body = client.get("/api/health").json()
+    assert body["llm_enabled"] is False
+    assert body["llm_reason"]
+    assert body["broad_search"] is False
+    assert body["token_accepted"] is False
+
+    monkeypatch.setattr(config.settings, "searxng_url", "http://searxng:8080")
+    body = client.get("/api/health", headers={"Authorization": "Bearer secret-token"}).json()
+    assert body["broad_search"] is True
+    assert body["token_accepted"] is True

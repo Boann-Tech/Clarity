@@ -1,0 +1,20 @@
+# SearXNG as Clarity's private search service (see ../compose.yaml).
+use_default_settings: true
+
+server:
+  # Per-client bot protection. Clarity is the only client.
+  limiter: false
+
+search:
+  # Clarity reads JSON, which SearXNG turns off by default.
+  formats: [html, json]
+
+# Free engines throttle bursts, so spread the searches over more of them than
+# the defaults. SearXNG rests any engine that starts refusing.
+engines:
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: yahoo
+    disabled: false
