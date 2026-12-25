@@ -158,3 +158,89 @@ def test_misleading_requires_support_and_contradiction_at_boundary(monkeypatch, 
     response = _client().post("/api/check", json={"claim": "Inflation fell to 2 percent in 2024."})
     assert response.status_code == 200
     assert response.json()["assessment"]["verdict"] == "unverified"
+
+
+# ── What the reader is told when a check cannot be completed ──
+
+
+def _llm(monkeypatch, verdict="supported"):
+    import app.llm as llm
+
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {"checkable": True, "search_queries": [claim]})
+    monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
+        "verdict": verdict, "confidence": 0.9, "explanation": "ok", "limitations": [],
+    })
+
+
+def _retrieving(monkeypatch, **overrides):
+    calls = []
+
+    async def retrieve(*_args, **_kwargs):
+        calls.append(1)
+        return [{**(await _fake_retrieve())[0], **overrides}]
+
+    monkeypatch.setattr(main, "retrieve_evidence_multi", retrieve)
+    return calls
+
+
+CLAIM = {"claim": "Inflation fell to 2 percent in 2024."}
+
+
+def test_citations_say_which_way_they_point(monkeypatch, llm_enabled):
+    _llm(monkeypatch)
+    _retrieving(monkeypatch)
+    citation = _client().post("/api/check", json=CLAIM).json()["citations"][0]
+    assert citation["relation"] == "supports"
+    assert citation["snippet"] == "Passage text."
+
+
+def test_verdict_against_its_own_evidence_is_refused_at_the_boundary(monkeypatch, llm_enabled):
+    _llm(monkeypatch, verdict="supported")
+    _retrieving(monkeypatch, relation="contradicts")
+    assert _client().post("/api/check", json=CLAIM).json()["assessment"]["verdict"] == "unverified"
+
+
+def test_missing_model_is_explained(monkeypatch):
+    _retrieving(monkeypatch, relation="context")
+    body = _client().post("/api/check", json=CLAIM).json()
+    assert body["assessment"]["verdict"] == "unverified"
+    assert "is not set up" in body["assessment"]["explanation"]
+    assert "model_not_configured" in body["limitations"]
+
+
+def test_model_outage_is_explained_and_not_cached(monkeypatch, llm_enabled):
+    _llm(monkeypatch, verdict="unverified")
+    calls = _retrieving(monkeypatch, relation="context", classified=False)
+    body = _client().post("/api/check", json=CLAIM).json()
+    assert "did not respond" in body["assessment"]["explanation"]
+    assert "model_unavailable" in body["limitations"]
+    _client().post("/api/check", json=CLAIM)
+    assert len(calls) == 2, "an outage must not be remembered as the answer"
+
+
+def test_finding_nothing_is_only_remembered_briefly(monkeypatch):
+    ttls = []
+
+    async def nothing(*_args, **_kwargs):
+        return []
+
+    async def record(_key, _value, ttl_seconds=None):
+        ttls.append(ttl_seconds)
+
+    monkeypatch.setattr(main, "retrieve_evidence_multi", nothing)
+    monkeypatch.setattr(main._response_cache, "set", record)
+    _client().post("/api/check", json=CLAIM)
+    _retrieving(monkeypatch)
+    _client().post("/api/check", json=CLAIM)
+    assert ttls == [main.NO_EVIDENCE_CACHE_SECONDS, main.settings.cache_ttl_seconds]
+
+
+def test_model_is_not_asked_without_a_qualifying_source(monkeypatch, llm_enabled):
+    import app.llm as llm
+
+    _llm(monkeypatch)
+    monkeypatch.setattr(llm, "synthesize_verdict", lambda *_a: (_ for _ in ()).throw(AssertionError("not needed")))
+    _retrieving(monkeypatch, tier="secondary_news", url="https://www.rte.ie/x")
+    body = _client().post("/api/check", json=CLAIM).json()
+    assert body["assessment"]["verdict"] == "unverified"
+    assert "secondary news" in body["assessment"]["explanation"]

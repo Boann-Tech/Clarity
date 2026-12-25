@@ -81,7 +81,7 @@ def test_retrieve_evidence_never_fetches_untrusted_domains(monkeypatch):
 
     monkeypatch.setattr(evidence, "search_evidence", fake_search)
     monkeypatch.setattr(evidence, "fetch_page", fake_fetch)
-    citations = _run(evidence.retrieve_evidence("A claim long enough to check.", use_llm=False))
+    citations = _run(evidence.retrieve_evidence("The evidence directly supports this claim.", use_llm=False))
     assert [c["url"] for c in citations] == ["https://www.reuters.com/fact-check/1"]
 
 
@@ -105,7 +105,7 @@ def test_retrieve_evidence_deduplicates_urls_before_fetch(monkeypatch):
 
     monkeypatch.setattr(evidence, "search_evidence", fake_search)
     monkeypatch.setattr(evidence, "fetch_page", fake_fetch)
-    citations = _run(evidence.retrieve_evidence("A claim long enough to check."))
+    citations = _run(evidence.retrieve_evidence("The evidence directly supports this claim."))
     assert sorted(calls) == ["https://apnews.com/b", "https://www.reuters.com/a"]
     assert len(citations) == 2
 

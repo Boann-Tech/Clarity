@@ -420,3 +420,162 @@ def test_call_llm_records_error_metric_on_failure(monkeypatch):
     snapshot = metrics.snapshot()
     assert snapshot["llm"]["verdict"]["ok"] == 0
     assert snapshot["llm"]["verdict"]["error"] == 1
+
+
+# ── Replies and servers that differ from the OpenAI ideal ──
+
+
+PASSAGE = {"index": 0, "text": "Inflation was 1.7% in August 2024.", "url": "https://www.cso.ie/x", "tier": "primary"}
+
+
+def test_answers_are_read_through_fences_prose_and_thinking(monkeypatch):
+    # Regression: any reply that was not bare JSON made every claim Unverified.
+    from app import llm
+
+    answer = '{"classifications": [{"index": 0, "relation": "supports", "confidence": 0.9}]}'
+    for reply in (
+        answer,
+        f"```json\n{answer}\n```",
+        f"Here is the result for passage [1]:\n{answer}\nHope that helps.",
+        f'<think>maybe {{"relation": "contradicts"}}?</think>{answer}',
+    ):
+        monkeypatch.setattr(llm, "_call_llm", lambda *_a, **_k: reply)
+        result = llm.classify_passages("claim", [dict(PASSAGE)])[0]
+        assert (result["relation"], result["classified"]) == ("supports", True), reply
+
+
+def test_unreadable_answer_is_marked_unclassified(monkeypatch):
+    from app import llm
+
+    for reply in (None, "I cannot help with that.", "[1]"):
+        monkeypatch.setattr(llm, "_call_llm", lambda *_a, **_k: reply)
+        result = llm.classify_passages("claim", [dict(PASSAGE)])[0]
+        assert (result["relation"], result["classified"]) == ("context", False)
+
+
+def test_verdict_must_agree_with_the_evidence_it_cites(monkeypatch):
+    # Regression: "supported" was accepted whenever any qualifying source was
+    # present, even one classified as contradicting the claim.
+    import json
+
+    from app import llm
+
+    for verdict, relation, expected in (
+        ("supported", "supports", "supported"),
+        ("supported", "contradicts", "unverified"),
+        ("supported", "context", "unverified"),
+        ("contradicted", "supports", "unverified"),
+        ("contradicted", "contradicts", "contradicted"),
+    ):
+        reply = json.dumps({"verdict": verdict, "confidence": 0.9, "explanation": "x"})
+        monkeypatch.setattr(llm, "_call_llm", lambda *_a, **_k: reply)
+        result = llm.synthesize_verdict("claim", [dict(PASSAGE, relation=relation)])
+        assert result["verdict"] == expected, (verdict, relation)
+        assert (result["confidence"] > 0) == (expected != "unverified")
+
+
+def test_normalize_reads_string_booleans(monkeypatch):
+    from app import llm
+
+    monkeypatch.setattr(llm, "_call_llm", lambda *_a, **_k: '{"checkable": "false", "reasoning": "An opinion."}')
+    result = llm.normalize_claim("This is the best policy.")
+    assert result["checkable"] is False
+    assert result["search_queries"] == ["This is the best policy."]
+
+
+class _Refusal(Exception):
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _server(monkeypatch, respond):
+    """Install a fake OpenAI client; returns the list of requests it receives."""
+    from app import providers
+
+    monkeypatch.setattr(providers, "_llm_config", providers.LLMConfig(
+        enabled=True, provider="custom", base_url="http://llm.test/v1", api_key="k", model="m", timeout=5,
+    ))
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            content, finish = respond(kwargs)
+            message = type("Message", (), {"content": content})()
+            choice = type("Choice", (), {"message": message, "finish_reason": finish})()
+            return type("Response", (), {"choices": [choice]})()
+
+    client = type("Client", (), {"chat": type("Chat", (), {"completions": Completions()})()})()
+    monkeypatch.setattr("openai.OpenAI", lambda **_kwargs: client)
+    return requests
+
+
+def test_refused_parameters_are_dropped_and_remembered(monkeypatch):
+    # Regression: a model that rejects `temperature` failed every call, so
+    # Clarity silently answered Unverified to everything.
+    from app import llm
+
+    def respond(kwargs):
+        if "max_tokens" in kwargs:
+            raise _Refusal(400, "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.")
+        if "temperature" in kwargs:
+            raise _Refusal(400, "Unsupported value: 'temperature' does not support 0.1 with this model.")
+        return "{}", "stop"
+
+    requests = _server(monkeypatch, respond)
+    assert llm._call_llm("s", "u") == "{}"
+    assert len(requests) == 3
+    assert "response_format" in requests[-1]
+
+    assert llm._call_llm("s", "u") == "{}"
+    assert len(requests) == 4, "the second call must go straight to the accepted form"
+
+
+def test_json_mode_is_dropped_when_refused(monkeypatch):
+    from app import llm
+
+    def respond(kwargs):
+        if "response_format" in kwargs:
+            raise _Refusal(400, "response_format is not supported")
+        return "{}", "stop"
+
+    requests = _server(monkeypatch, respond)
+    assert llm._call_llm("s", "u") == "{}"
+    assert len(requests) == 2
+
+
+def test_failures_unrelated_to_the_request_are_not_retried(monkeypatch):
+    from app import llm
+
+    for status in (401, 403, 429):
+        def respond(_kwargs, status=status):
+            raise _Refusal(status, "no")
+
+        requests = _server(monkeypatch, respond)
+        assert llm._call_llm("s", "u") is None
+        assert len(requests) == 1
+
+
+def test_answer_cut_off_by_the_token_limit_gets_more_room(monkeypatch):
+    from app import llm
+
+    requests = _server(monkeypatch, lambda kw: ("", "length") if kw["max_tokens"] <= 100 else ("{}", "stop"))
+    assert llm._call_llm("s", "u", max_tokens=100) == "{}"
+    assert [r["max_tokens"] for r in requests] == [100, 400]
+
+
+def test_parallel_calls_all_recover_from_the_same_refusal(monkeypatch):
+    # Claims are checked in parallel, so another call may record the refusal
+    # while this one is still in flight. This one must retry, not give up.
+    from app import llm
+
+    def respond(kwargs):
+        if "temperature" in kwargs:
+            llm._refused[("http://llm.test/v1", "m")].add("temperature")
+            raise _Refusal(400, "'temperature' is not supported with this model")
+        return "{}", "stop"
+
+    requests = _server(monkeypatch, respond)
+    assert llm._call_llm("s", "u") == "{}"
+    assert len(requests) == 2

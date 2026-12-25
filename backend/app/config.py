@@ -72,13 +72,18 @@ class Settings:
     google_cse_id: str | None = os.getenv("CLARITY_GOOGLE_CSE_ID")
     serpapi_key: str | None = os.getenv("CLARITY_SERPAPI_KEY")
     brave_search_api_key: str | None = os.getenv("CLARITY_BRAVE_SEARCH_API_KEY")
+    # Self-hosted SearXNG: broad web search with no key. backend/compose.yaml
+    # runs one beside the API.
+    searxng_url: str | None = os.getenv("CLARITY_SEARXNG_URL")
+    # Keyless lookups against BLS, the World Bank and FactCheck.org.
+    official_sources_enabled: bool = os.getenv("CLARITY_OFFICIAL_SOURCES_ENABLED", "true").lower() == "true"
 
     # Evidence fetching
     max_sources_per_claim: int = int(os.getenv("CLARITY_MAX_SOURCES", "8"))
     max_passage_chars: int = int(os.getenv("CLARITY_MAX_PASSAGE", "600"))
     fetch_timeout: int = int(os.getenv("CLARITY_FETCH_TIMEOUT", "10"))
     user_agent: str = (
-        "Clarity/1.0 (+https://github.com/boanntech/clarity) evidence-checker"
+        "Clarity/1.0 (+https://github.com/Boann-Tech/Clarity) evidence-checker"
     )
 
     # LLM provider — any OpenAI-compatible Chat Completions endpoint.

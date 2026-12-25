@@ -27,6 +27,30 @@ def qualifying_citations(citations: list[dict]) -> list[dict]:
     ]
 
 
+def verdict_is_backed(verdict: str, citations: list[dict]) -> bool:
+    """Whether the citations justify this verdict.
+
+    The one statement of the evidence-first rule: a verdict needs a fetched
+    primary or fact-check source that itself points the same way. Having some
+    qualifying source is not enough, or a claim could be labelled Supported
+    on the strength of a source that contradicts it.
+    """
+    qualifying = qualifying_citations(citations)
+    relations = {c.get("relation") for c in qualifying}
+    if verdict == Verdict.supported:
+        return "supports" in relations
+    if verdict == Verdict.contradicted:
+        return "contradicts" in relations
+    if verdict == Verdict.misleading:
+        publishers = {
+            independence_group(c.get("url", ""))
+            for c in qualifying
+            if c.get("relation") in ("supports", "contradicts")
+        }
+        return {"supports", "contradicts"} <= relations and len(publishers) >= 2
+    return True
+
+
 def calculate_verdict(
     citations: list[dict],
     domain: str | None = None,
@@ -49,8 +73,8 @@ def calculate_verdict(
                 verdict=Verdict.unverified,
                 confidence=0.2,
                 explanation=(
-                    f"Found {len(secondary)} source(s) from secondary news, but no "
-                    "primary or fact-check sources. More authoritative evidence is needed."
+                    f"Found {len(secondary)} source(s) from secondary news, but no primary or "
+                    "fact-check sources. Clarity needs one of those before it gives a verdict."
                 ),
             )
         return Assessment(

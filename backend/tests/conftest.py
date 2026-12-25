@@ -22,9 +22,13 @@ def _llm_stub(enabled: bool) -> LLMConfig:
 
 @pytest.fixture(autouse=True)
 def _reset_api_state(monkeypatch):
-    from app import main, providers
+    from app import config, evidence, llm, main, providers
     from app.metrics import metrics
 
+    # Unit tests must not reach the network through the keyless connectors.
+    monkeypatch.setattr(config.settings, "official_sources_enabled", False)
+    monkeypatch.setattr(evidence, "_ddg_blocked_until", 0.0)
+    llm._refused.clear()
     monkeypatch.setattr(providers, "_llm_config", _llm_stub(enabled=False))
     main._rate_limiter.reset()
     main._response_cache.clear()

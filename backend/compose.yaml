@@ -1,0 +1,26 @@
+# The Clarity backend with free web search:
+#   cp .env.example .env    # then set the CLARITY_LLM_* values
+#   docker compose up --build
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      CLARITY_SEARXNG_URL: http://searxng:8080
+    ports:
+      # This machine only. Put it behind HTTPS, with CLARITY_API_TOKEN set,
+      # before letting others reach it.
+      - "127.0.0.1:${CLARITY_PORT:-8080}:8080"
+    depends_on:
+      - searxng
+    restart: unless-stopped
+
+  searxng:
+    # AGPL-3.0, run unmodified as a separate service.
+    image: searxng/searxng:2026.12.23-83df62b08
+    environment:
+      # Signs cookies for SearXNG's own web pages, which are not published.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-internal-service-not-published}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped

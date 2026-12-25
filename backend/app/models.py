@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -72,6 +72,10 @@ class CitationSource(BaseModel):
     accessed_at: str = Field(..., description="ISO datetime of retrieval")
     tier: SourceTier
     snippet: str = Field(..., max_length=800, description="Relevant passage from the source")
+    relation: Literal["supports", "contradicts", "context"] = Field(
+        default="context",
+        description="What the passage says about the claim",
+    )
     relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
     retrieval_status: str = Field(
         default="ok",
