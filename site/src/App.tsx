@@ -91,7 +91,7 @@ function Hero() {
             Install Clarity
             <span className="cta-arrow">↓</span>
           </a>
-          <a href="https://github.com/boanntech/clarity" className="btn btn-secondary">
+          <a href="https://github.com/Boann-Tech/Clarity" className="btn btn-secondary">
             View on GitHub
           </a>
         </motion.div>
@@ -102,7 +102,7 @@ function Hero() {
           animate={inView ? { opacity: 1 } : {}}
           transition={{ duration: 0.5, delay: 0.85 }}
         >
-          <span className="badge">v0.1.0</span>
+          <span className="badge">v0.2.0</span>
           <span className="badge">Chrome MV3</span>
           <span className="badge">MIT License</span>
           <span className="badge">FastAPI Backend</span>
@@ -356,7 +356,7 @@ function SourceTiers() {
       name: 'Secondary News',
       color: 'var(--text-muted)',
       dot: '#64748b',
-      desc: 'Major news outlets — used when primary sources are unavailable.',
+      desc: 'Major news outlets — shown as evidence, but never enough for a verdict on their own.',
       sources: ['BBC', 'Guardian', 'NYT'],
     },
     {
@@ -503,7 +503,7 @@ function InstallCta() {
           </motion.div>
 
           <motion.div className="btn-group" variants={fadeUp}>
-            <a href="https://github.com/boanntech/clarity" className="btn btn-primary">
+            <a href="https://github.com/Boann-Tech/Clarity" className="btn btn-primary">
               Install from source
             </a>
             <a href="#how-it-works" className="btn btn-secondary">
@@ -512,13 +512,16 @@ function InstallCta() {
           </motion.div>
 
           <motion.div className="install-command" variants={fadeUp}>
-            <span className="comment"># Clone &amp; run the backend</span><br />
-            git clone https://github.com/boanntech/clarity<br />
-            cd clarity/backend<br />
-            <span className="highlight">docker build -t clarity-backend .</span><br />
-            <span className="highlight">docker run -p 8080:8080 clarity-backend</span><br /><br />
-            <span className="comment"># Load the extension at chrome://extensions</span><br />
-            <span className="highlight">→ Load unpacked → select extension/dist/</span>
+            <span className="comment"># Run the backend (needs an AI model key in .env)</span><br />
+            git clone https://github.com/Boann-Tech/Clarity<br />
+            cd Clarity/backend<br />
+            <span className="highlight">cp .env.example .env</span><br />
+            <span className="highlight">docker compose up --build</span><br /><br />
+            <span className="comment"># Build the extension, in another terminal</span><br />
+            cd Clarity<br />
+            <span className="highlight">npm install &amp;&amp; npm run build</span><br /><br />
+            <span className="comment"># Load it at chrome://extensions</span><br />
+            <span className="highlight">→ Load unpacked → select dist/</span>
           </motion.div>
         </motion.div>
       </div>
@@ -533,8 +536,8 @@ function FooterSection() {
       <div className="container">
         <p>Built by <a href="https://boanntech.com">BoannTech</a> — Dundalk, Co. Louth, Ireland.</p>
         <div className="footer-links">
-          <a href="https://github.com/boanntech/clarity">GitHub</a>
-          <a href="https://github.com/boanntech/clarity/issues">Report an issue</a>
+          <a href="https://github.com/Boann-Tech/Clarity">GitHub</a>
+          <a href="https://github.com/Boann-Tech/Clarity/issues">Report an issue</a>
           <a href="#verdicts">Verdict system</a>
           <a href="#sources">Source tiers</a>
         </div>
