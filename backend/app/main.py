@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -32,6 +33,7 @@ from app.models import (
     CheckRequest,
     CheckResponse,
     CitationSource,
+    PageContext,
     Verdict,
 )
 from app.providers import get_llm_config
@@ -169,12 +171,26 @@ def _clean_queries(value: object, fallback: list[str]) -> list[str]:
 
 def _clean_tier(value: object) -> str:
     tier = _clean_text(value, 32)
-    return tier if tier in {"primary", "fact_check", "secondary_news"} else "secondary_news"
+    return tier if tier in {"primary", "fact_check", "research_paper", "secondary_news"} else "secondary_news"
 
 
 # An empty result is usually a search or network problem that will pass, so it
 # is remembered only long enough to absorb repeat clicks.
 NO_EVIDENCE_CACHE_SECONDS = 120
+
+
+def _cache_key(claim: str, page: PageContext | None) -> str:
+    """The same sentence can mean different things on different pages."""
+    return f"{claim}\n{page.model_dump_json()}" if page else claim
+
+
+def _completed_claim(claim: str, proposed: object) -> str:
+    """The claim as completed from its page, or the claim itself if the
+    rewording lost any of its figures.
+    """
+    completed = _clean_text(proposed, 500, claim)
+    figures = set(re.findall(r"\d+(?:[.,]\d+)*", claim))
+    return completed if figures <= set(re.findall(r"\d+(?:[.,]\d+)*", completed)) else claim
 
 
 async def _check_normalized(
@@ -185,13 +201,15 @@ async def _check_normalized(
     now: str,
 ) -> CheckResponse:
     """Run the evidence pipeline for an already-normalised, cache-missed claim."""
+    cache_key = _cache_key(normalized_claim, req.context)
+
     # Step 1b: Optional LLM claim normalisation for better search queries
     search_queries = [normalized_claim]
     if llm_available:
         try:
             from app.llm import normalize_claim
 
-            normalized = await asyncio.to_thread(normalize_claim, normalized_claim)
+            normalized = await asyncio.to_thread(normalize_claim, normalized_claim, req.context)
             if normalized.get("checkable", True) is False:
                 # LLM says this isn't a checkable factual claim
                 response = CheckResponse(
@@ -213,11 +231,13 @@ async def _check_normalized(
                     policy_version="3.0",
                 )
                 metrics.incr("verdict:not_checkable")
-                await _response_cache.set(normalized_claim, response.model_dump())
+                await _response_cache.set(cache_key, response.model_dump())
                 return response
 
             # Use LLM-generated search queries for better results
             search_queries = _clean_queries(normalized.get("search_queries"), search_queries)
+            if req.context:
+                normalized_claim = _completed_claim(normalized_claim, normalized.get("normalized_claim"))
             logger.info(
                 "LLM normalisation: %s → %s",
                 normalized_claim,
@@ -361,7 +381,7 @@ async def _check_normalized(
     if not model_unavailable:
         ttl = settings.cache_ttl_seconds
         await _response_cache.set(
-            normalized_claim, response.model_dump(), ttl if citations else min(ttl, NO_EVIDENCE_CACHE_SECONDS)
+            cache_key, response.model_dump(), ttl if citations else min(ttl, NO_EVIDENCE_CACHE_SECONDS)
         )
     return response
 
@@ -386,7 +406,7 @@ async def check_claim(
     now = datetime.now(timezone.utc).isoformat()
     normalized_claim = " ".join(req.claim.split())
 
-    cached = await _response_cache.get(normalized_claim)
+    cached = await _response_cache.get(_cache_key(normalized_claim, req.context))
     if cached is not None:
         metrics.incr("cache_hit")
         return CheckResponse.model_validate(cached)
@@ -409,7 +429,7 @@ async def check_batch(
     results: list[CheckResponse | None] = [None] * len(req.claims)
     pending: dict[str, list[int]] = {}
     for index, claim in enumerate(req.claims):
-        cached = await _response_cache.get(claim)
+        cached = await _response_cache.get(_cache_key(claim, req.context))
         if cached is not None:
             metrics.incr("cache_hit")
             results[index] = CheckResponse.model_validate(cached)
@@ -423,7 +443,7 @@ async def check_batch(
 
     async def run(claim: str, indices: list[int]) -> None:
         async with semaphore:
-            single = CheckRequest(claim=claim)
+            single = CheckRequest(claim=claim, context=req.context)
             result = await _check_normalized(
                 single, claim, llm_available, str(uuid.uuid4()), now
             )

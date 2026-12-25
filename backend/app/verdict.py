@@ -65,22 +65,22 @@ def calculate_verdict(
         Assessment with verdict, confidence, explanation.
     """
     qualifying = qualifying_citations(citations)
-    secondary = [c for c in citations if c.get("tier") == "secondary_news"]
+    weaker = [c for c in citations if c.get("tier") in ("research_paper", "secondary_news")]
 
     if not qualifying:
-        if secondary:
+        if weaker:
             return Assessment(
                 verdict=Verdict.unverified,
                 confidence=0.2,
                 explanation=(
-                    f"Found {len(secondary)} source(s) from secondary news, but no primary or "
-                    "fact-check sources. Clarity needs one of those before it gives a verdict."
+                    f"Found {len(weaker)} news report(s) or research paper(s), but no official or "
+                    "fact-check source. Clarity needs one of those before it gives a verdict."
                 ),
             )
         return Assessment(
             verdict=Verdict.unverified,
             confidence=0.0,
-            explanation="No fetched, qualifying citations could be retrieved for this claim.",
+            explanation="No trusted source that discusses this claim was found.",
         )
 
     supports = [c for c in qualifying if c.get("relation") == "supports"]

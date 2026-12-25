@@ -18,7 +18,9 @@ TRUSTED_SOURCES: dict[str, str] = {
     "who.int": "primary",
     "cdc.gov": "primary",
     "nih.gov": "primary",
-    "pubmed.ncbi.nlm.nih.gov": "primary",
+    # An archive of any published paper, whatever its quality. One study is
+    # evidence worth showing, but it is not the finding of a health body.
+    "ncbi.nlm.nih.gov": "research_paper",
     "clinicaltrials.gov": "primary",
     "fda.gov": "primary",
     "ema.europa.eu": "primary",
@@ -32,6 +34,10 @@ TRUSTED_SOURCES: dict[str, str] = {
     # Climate, energy and environment (primary)
     "ipcc.ch": "primary",
     "wmo.int": "primary",
+    "copernicus.eu": "primary",
+    "ecmwf.int": "primary",
+    "unfccc.int": "primary",
+    "unep.org": "primary",
     "nasa.gov": "primary",
     "noaa.gov": "primary",
     "usgs.gov": "primary",
@@ -57,6 +63,8 @@ TRUSTED_SOURCES: dict[str, str] = {
     "centralbank.ie": "primary",
     "esri.ie": "primary",
     "cso.ie": "primary",
+    "revenue.ie": "primary",
+    "garda.ie": "primary",
     "statista.com": "primary",
     # Government & Law (primary)
     "congress.gov": "primary",
@@ -265,6 +273,7 @@ def tier_weight(tier: str) -> float:
     weights = {
         "primary": 10.0,
         "fact_check": 7.0,
+        "research_paper": 5.0,
         "secondary_news": 4.0,
         "unknown": 0.0,
         "excluded": -1.0,

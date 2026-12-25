@@ -24,6 +24,7 @@ from app.connectors import MONTHS, month_in, search_factcheck_org, search_world_
 from app.egress import build_pool
 from app.sources import classify_domain, deduplicate_and_rank, url_host
 from app.text import extract_text_from_html, find_passage
+from app.verdict import qualifying_citations
 
 logger = logging.getLogger("clarity.evidence")
 
@@ -110,6 +111,7 @@ async def search_ddg(query: str, max_results: int = 10) -> list[dict]:
             resp.raise_for_status()
     except Exception as e:
         logger.warning("DDG search failed for %r: %s", query[:60], _err(e))
+        _ddg_blocked_until = time.monotonic() + DDG_COOLDOWN_SECONDS
         return []
 
     results = parse_ddg_results(resp.text, max_results)
@@ -479,7 +481,7 @@ async def search_evidence(query: str, max_results: int = 10) -> list[dict]:
 
 # ── Page fetching ──
 
-CURATED_TIERS = {"primary", "fact_check", "secondary_news"}
+CURATED_TIERS = {"primary", "fact_check", "research_paper", "secondary_news"}
 REDIRECT_CODES = {301, 302, 303, 307, 308}
 MAX_REDIRECTS = 5
 BROWSER_HEADERS = {
@@ -560,7 +562,7 @@ async def fetch_page(url: str) -> FetchedPage | None:
             if tier not in CURATED_TIERS:
                 logger.info("fetch_page: rejecting %r — tier=%r not curated", current, tier)
                 return None
-            max_bytes = 2_000_000 if tier in {"primary", "fact_check"} else 200_000
+            max_bytes = 200_000 if tier == "secondary_news" else 2_000_000
             status, headers, body = await _request(
                 pool, current, {"User-Agent": settings.user_agent}, max_bytes
             )
@@ -646,8 +648,8 @@ def _curate_search_results(search_results: list[dict]) -> list[dict]:
     """Dedupe by URL and keep only curated-tier candidates.
 
     Primary and fact-check sources come first, because only they can settle a
-    verdict and only the first few candidates are fetched. Keyword-only
-    matches follow the web search's own hits. Search order is otherwise kept.
+    verdict and only the first few candidates are fetched. Papers, keyword-only
+    matches and news follow in that order. Search order is otherwise kept.
     """
     curated: list[dict] = []
     seen_urls: set[str] = set()
@@ -662,6 +664,7 @@ def _curate_search_results(search_results: list[dict]) -> list[dict]:
     curated.sort(key=lambda result: (
         classify_domain(result["url"]).tier == "secondary_news",
         result.get("source") in KEYWORD_MATCHED_SOURCES,
+        classify_domain(result["url"]).tier == "research_paper",
     ))
     logger.info(
         "curation: %d/%d search result(s) are on a curated (trusted) domain",
@@ -806,7 +809,8 @@ async def retrieve_evidence_multi(
     than a keyword-optimised sub-query.
 
     Later queries run only if the earlier ones found too little: searches are
-    metered on paid APIs and throttled on free ones.
+    metered on paid APIs and throttled on free ones. If what they found does
+    not settle the claim, one more search looks for published fact checks.
     """
     queries = list(dict.fromkeys(q.strip() for q in search_queries if q and q.strip())) or [claim]
     logger.info("retrieve_evidence_multi(%r): searching %d quer(ies): %s", claim[:80], len(queries), queries)
@@ -820,19 +824,39 @@ async def retrieve_evidence_multi(
             logger.warning("search_evidence raised unexpectedly for query %r: %s", query[:60], _err(e))
         if _authoritative_count(found) >= ENOUGH_AUTHORITATIVE:
             break
-    merged = await direct + found
-    if not merged:
-        logger.info("retrieve_evidence_multi(%r): no query returned results — 0 citations", claim[:80])
-        return []
+    curated = _curate_search_results(await direct + found)
+    citations = await _read_and_classify(claim, curated, max_sources, use_llm)
 
-    curated = _curate_search_results(merged)
-    if not curated:
-        logger.info("retrieve_evidence_multi(%r): no search result was on a curated domain — 0 citations", claim[:80])
-        return []
-    ranked = await _fetch_and_rank(claim, curated, max_sources)
-    if not ranked:
-        logger.info("retrieve_evidence_multi(%r): no candidate page could be fetched — 0 citations", claim[:80])
-        return []
-    citations = await _classify_and_format(claim, ranked, use_llm, max_sources)
+    if not _settles(citations, use_llm):
+        tried = {result["url"] for result in curated[: max_sources + SPARE_CANDIDATES]}
+        query = f"fact check {claim.strip().rstrip('.')[:150]}"
+        try:
+            extra = [r for r in await search_evidence(query, max_results=15) if r.get("url") not in tried]
+        except Exception as e:  # noqa: BLE001 - keep what was already found
+            logger.warning("search_evidence raised unexpectedly for query %r: %s", query[:60], _err(e))
+            extra = []
+        known = {citation["url"] for citation in citations}
+        more = await _read_and_classify(claim, _curate_search_results(extra), max_sources, use_llm)
+        citations += [citation for citation in more if citation["url"] not in known]
+        citations.sort(key=lambda citation: citation["relation"] not in {"supports", "contradicts"})
+        citations = citations[:max_sources]
+
     logger.info("retrieve_evidence_multi(%r): %d citation(s)", claim[:80], len(citations))
     return citations
+
+
+async def _read_and_classify(claim: str, curated: list[dict], max_sources: int, use_llm: bool) -> list[dict]:
+    if not curated:
+        return []
+    ranked = await _fetch_and_rank(claim, curated, max_sources)
+    return await _classify_and_format(claim, ranked, use_llm, max_sources) if ranked else []
+
+
+def _settles(citations: list[dict], use_llm: bool) -> bool:
+    """Whether a trusted source takes a side. If no model has read the
+    sources, which side they take is unknown, so having one is enough.
+    """
+    qualifying = qualifying_citations(citations)
+    if use_llm and all(citation["classified"] for citation in citations):
+        return any(citation["relation"] in {"supports", "contradicts"} for citation in qualifying)
+    return bool(qualifying)

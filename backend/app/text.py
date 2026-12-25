@@ -191,10 +191,19 @@ def _clip(text: str, max_chars: int) -> str:
 
 
 _WINDOW = 3
+# How much holding all of the claim's figures multiplies a passage's score.
+# Any value from 2 to 5 found the right passage for all seven claims tried.
+_FIGURES_BONUS = 3
+
+
+def _is_figure(term: str) -> bool:
+    """A number that is not a year. Years appear throughout most pages."""
+    return term[0].isdigit() and not re.fullmatch(r"(?:19|20)\d\d", term)
 
 
 def find_passage(page_text: str, claim: str, max_chars: int = 600) -> tuple[str, float]:
-    """The run of up to three sentences that best covers the claim's terms.
+    """The run of up to three sentences that best covers the claim's terms,
+    favouring those that also hold the figures it turns on.
 
     Returns the passage and the share of the claim's terms it contains
     (0 to 1). A term that is rare on the page counts for more than one
@@ -212,8 +221,13 @@ def find_passage(page_text: str, claim: str, max_chars: int = 600) -> tuple[str,
     if len(weight) < min(2, len(wanted)):
         return "", 0.0
 
+    figures = {term for term in wanted if _is_figure(term)}
+
     def score(start: int, end: int) -> float:
-        return sum(weight[term] for term in set().union(*matched[start:end]))
+        found = set().union(*matched[start:end])
+        figures_found = len(found & figures) / len(figures) if figures else 0
+        # Multiplied, not added: a matching figure about another subject is worthless.
+        return sum(weight[term] for term in found) * (1 + _FIGURES_BONUS * figures_found)
 
     # Shortest window wins a tie, so padding is never preferred to substance.
     best = max(

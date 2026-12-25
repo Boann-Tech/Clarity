@@ -148,7 +148,7 @@ def test_retrieve_evidence_multi_fetches_overlapping_url_once(monkeypatch):
 
     def fake_classify_passages(_claim, passages):
         classify_calls.append(len(passages))
-        return [{"index": p["index"], "relation": "context", "llm_confidence": 0.5, "reasoning": ""} for p in passages]
+        return [{"index": p["index"], "relation": "supports", "llm_confidence": 0.5, "reasoning": ""} for p in passages]
 
     monkeypatch.setattr(evidence, "search_evidence", fake_search)
     monkeypatch.setattr(evidence, "fetch_page", fake_fetch)

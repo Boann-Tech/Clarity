@@ -85,3 +85,23 @@ def test_reference_markers_do_not_hide_sentence_ends():
     assert split_sentences("Rates fell by 5%.[12] The study found more. It rose [3] again.[4][5] Then it stopped.") == [
         "Rates fell by 5%.[12]", "The study found more.", "It rose [3] again.[4][5]", "Then it stopped.",
     ]
+
+
+def test_passage_holds_the_figures_the_claim_turns_on():
+    # Regression: the passage started just after the sentence with the figures,
+    # because rarer words such as "airfares" counted for as much.
+    page = (
+        "Consumer Price Index August 2024\n"
+        "Recreation & Culture (-1.4%) and Transport (-0.8%) were the only divisions that fell compared with July.\n"
+        + "Notes on how the index is compiled and published each month.\n" * 5
+        + "Recreation & Culture decreased due to a fall in package holiday prices. "
+        "Transport fell on the back of lower prices for airfares.\n"
+        + "Table 3 shows contributions by division.\n" * 20
+    )
+    claim = "Recreation and culture prices fell by 1.4% in August, while transport dipped 0.8% on the back of lower airfares."
+    assert "(-1.4%) and Transport (-0.8%)" in find_passage(page, claim, max_chars=200)[0]
+
+
+def test_a_matching_figure_about_something_else_is_not_enough():
+    page = "Rainfall was 1.4% above average in Cork.\nInflation in Ireland eased in August as prices fell, the CSO said."
+    assert find_passage(page, "Inflation in Ireland fell to 1.4% in August, the CSO said", 100)[0].startswith("Inflation")

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 class SourceTier(str, Enum):
     primary = "primary"
     fact_check = "fact_check"
+    research_paper = "research_paper"
     secondary_news = "secondary_news"
     excluded = "excluded"
 
@@ -37,8 +38,24 @@ class ClaimDomain(str, Enum):
 # ── Request ──
 
 
+class PageContext(BaseModel):
+    """What the page around a claim says, to complete a sentence such as
+    "Prices fell in August" that does not stand alone.
+    """
+
+    title: str = Field("", max_length=300)
+    site: str = Field("", max_length=253, pattern=r"^[A-Za-z0-9._:\[\]-]*$", description="Host name only")
+    published_date: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @field_validator("title")
+    @classmethod
+    def normalize_title(cls, v: str) -> str:
+        return " ".join(v.split())
+
+
 class CheckRequest(BaseModel):
     claim: str = Field(..., min_length=10, max_length=500, description="The claim to check")
+    context: Optional[PageContext] = None
 
     @field_validator("claim")
     @classmethod
@@ -48,6 +65,7 @@ class CheckRequest(BaseModel):
 
 class BatchCheckRequest(BaseModel):
     claims: list[str] = Field(..., min_length=1, max_length=10)
+    context: Optional[PageContext] = Field(None, description="The page all of the claims come from")
 
     @field_validator("claims")
     @classmethod

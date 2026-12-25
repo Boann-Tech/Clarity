@@ -26,7 +26,7 @@ async def _fake_retrieve(*_args, **_kwargs):
 def _stub_llm(monkeypatch):
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -271,7 +271,7 @@ def test_batch_returns_not_checkable_for_unfactual_claim(monkeypatch, llm_enable
     opinion = "This policy is terrible and everyone knows it."
     factual = "Inflation fell to 2 percent in 2024."
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim,
         "checkable": claim != opinion,
         "search_queries": [claim] if claim != opinion else [],

@@ -27,7 +27,7 @@ def test_null_limitations_does_not_500(monkeypatch, llm_enabled):
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -51,7 +51,7 @@ def test_null_snippet_and_long_title_are_coerced(monkeypatch, llm_enabled):
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -77,7 +77,7 @@ def test_context_host_cannot_independently_support_misleading(monkeypatch, llm_e
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -101,7 +101,7 @@ def test_subdomain_citations_cannot_support_misleading(monkeypatch, llm_enabled)
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -125,7 +125,7 @@ def test_distinct_publishers_keep_misleading_verdict(monkeypatch, llm_enabled):
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -148,7 +148,7 @@ def test_misleading_requires_support_and_contradiction_at_boundary(monkeypatch, 
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
@@ -166,7 +166,7 @@ def test_misleading_requires_support_and_contradiction_at_boundary(monkeypatch, 
 def _llm(monkeypatch, verdict="supported"):
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {"checkable": True, "search_queries": [claim]})
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {"checkable": True, "search_queries": [claim]})
     monkeypatch.setattr(llm, "synthesize_verdict", lambda claim, passages: {
         "verdict": verdict, "confidence": 0.9, "explanation": "ok", "limitations": [],
     })
@@ -243,4 +243,67 @@ def test_model_is_not_asked_without_a_qualifying_source(monkeypatch, llm_enabled
     _retrieving(monkeypatch, tier="secondary_news", url="https://www.rte.ie/x")
     body = _client().post("/api/check", json=CLAIM).json()
     assert body["assessment"]["verdict"] == "unverified"
-    assert "secondary news" in body["assessment"]["explanation"]
+    assert "news report" in body["assessment"]["explanation"]
+
+
+ARTICLE = {"title": "Inflation eases to three year low of 1.7% in August", "site": "www.rte.ie", "published_date": "2024-09-12"}
+RECREATION = "Recreation and culture prices fell by 1.4% on a monthly basis in August."
+
+
+def _check_with_page(monkeypatch, resolved, context=ARTICLE):
+    import app.llm as llm
+
+    seen = {"pages": [], "claims": []}
+
+    def normalize(claim, page=None):
+        seen["pages"].append(page and page.model_dump())
+        return {"normalized_claim": resolved, "checkable": True, "search_queries": ["q"]}
+
+    async def retrieve(claim, _queries, **_kwargs):
+        seen["claims"].append(claim)
+        return []
+
+    monkeypatch.setattr(llm, "normalize_claim", normalize)
+    monkeypatch.setattr("app.main.retrieve_evidence_multi", retrieve)
+    body = {"claims": [RECREATION]} | ({"context": context} if context else {})
+    response = _client().post("/api/check/batch", json=body)
+    assert response.status_code == 200, response.text
+    return seen, response.json()["results"][0]
+
+
+def test_page_details_complete_a_claim_that_does_not_stand_alone(monkeypatch, llm_enabled):
+    # Regression: "in August" from a 2024 Irish article was checked against UK
+    # figures for 2026, so true claims on real pages came back Unverified.
+    resolved = "In Ireland, recreation and culture prices fell by 1.4% on a monthly basis in August 2024."
+    seen, result = _check_with_page(monkeypatch, resolved)
+    assert seen == {"pages": [ARTICLE], "claims": [resolved]}
+    assert result["claim"] == RECREATION
+    assert result["normalized_claim"] == resolved
+
+
+def test_a_rewording_that_loses_a_figure_is_not_used(monkeypatch, llm_enabled):
+    seen, result = _check_with_page(monkeypatch, "In Ireland, recreation prices fell in August 2024.")
+    assert seen["claims"] == [RECREATION]
+    assert result["normalized_claim"] == RECREATION
+
+
+def test_without_page_details_the_sentence_is_checked_as_written(monkeypatch, llm_enabled):
+    seen, _ = _check_with_page(monkeypatch, "Something else that fell by 1.4%.", context=None)
+    assert seen == {"pages": [None], "claims": [RECREATION]}
+
+
+def test_the_same_sentence_on_another_page_is_checked_afresh(monkeypatch, llm_enabled):
+    first, _ = _check_with_page(monkeypatch, RECREATION)
+    second, _ = _check_with_page(monkeypatch, RECREATION, {**ARTICLE, "published_date": "2025-09-11"})
+    assert len(first["claims"]) == len(second["claims"]) == 1
+
+
+def test_malformed_page_details_are_rejected(llm_enabled):
+    for context in ({"published_date": "last week"}, {"title": "x" * 301}):
+        response = _client().post("/api/check/batch", json={"claims": [RECREATION], "context": context})
+        assert response.status_code == 422
+
+
+def test_unusual_host_names_are_accepted(monkeypatch, llm_enabled):
+    for site in ("[::1]", "my_host.local", "localhost", ""):
+        _check_with_page(monkeypatch, RECREATION, {"site": site})

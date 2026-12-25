@@ -206,7 +206,7 @@ def test_not_checkable_cache_hit_uses_canonical_key(monkeypatch, llm_enabled):
 
     calls = {"normalize": 0}
 
-    def fake_normalize(claim):
+    def fake_normalize(claim, page=None):
         calls["normalize"] += 1
         return {
             "normalized_claim": "Rewritten normalized text",
@@ -246,7 +246,7 @@ def test_cache_hit_skips_evidence_retrieval(monkeypatch, llm_enabled):
 
     import app.llm as llm
 
-    monkeypatch.setattr(llm, "normalize_claim", lambda claim: {
+    monkeypatch.setattr(llm, "normalize_claim", lambda claim, page=None: {
         "normalized_claim": claim, "checkable": True, "search_queries": [claim]
     })
 
