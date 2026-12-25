@@ -36,7 +36,7 @@ export interface Citation {
   url: string
   publishedDate: string       // ISO date
   snippet: string
-  sourceTier: "primary" | "fact_check" | "secondary_news"
+  sourceTier: "primary" | "fact_check" | "research_paper" | "secondary_news"
   relation: Relation
 }
 
@@ -50,6 +50,8 @@ export interface ClaimCheck {
   citations: Citation[]
   needsHumanReview: boolean
   checkedAt: string           // ISO datetime
+  /** The claim as it was checked, if details from the page were added to it. */
+  checkedAs?: string
   /** The check did not complete, so "unverified" says nothing about the claim. */
   failed?: boolean
 }
@@ -66,6 +68,21 @@ export interface RawClaimResponse {
 }
 
 /* ───────── Page snapshot ───────── */
+
+/** The backend's limit. */
+const MAX_TITLE_LENGTH = 300
+
+/** What the page around a claim says, to complete a sentence such as "Prices fell in August". */
+export interface PageContext {
+  title: string
+  /** Host name only. The page's full address is never sent. */
+  site: string
+  published_date?: string
+}
+
+export function pageContext({ title, url, publishedDate }: Pick<PagePayload, "title" | "url" | "publishedDate">): PageContext {
+  return { title: title.slice(0, MAX_TITLE_LENGTH), site: new URL(url).hostname, published_date: publishedDate }
+}
 
 export interface PagePayload {
   title: string
@@ -198,6 +215,7 @@ export function assessPageUrl(url: string): string | null {
 export function mapTier(tier: string): Citation["sourceTier"] {
   if (tier === "primary") return "primary"
   if (tier === "fact_check") return "fact_check"
+  if (tier === "research_paper") return "research_paper"
   return "secondary_news"
 }
 
@@ -266,6 +284,7 @@ const TIMED_OUT = "timed out"
 export interface BatchCheckResponse {
   results: Array<{
     claim?: string
+    normalized_claim?: string
     assessment?: { verdict?: string; confidence?: number; explanation?: string }
     citations?: Array<Record<string, unknown>>
     checked_at?: string
@@ -286,6 +305,7 @@ export async function fetchBatchAssessments(
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
   signal?: AbortSignal,
+  context?: PageContext,
 ): Promise<BatchCheckResponse | { error: string } | null> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   if (settings.backendToken) headers.Authorization = `Bearer ${settings.backendToken}`
@@ -293,7 +313,7 @@ export async function fetchBatchAssessments(
     const response = await fetchFn(`${normalizeBackendUrl(settings.backendUrl)}/api/check/batch`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ claims }),
+      body: JSON.stringify({ claims, context }),
       signal: AbortSignal.any([AbortSignal.timeout(120000), ...(signal ? [signal] : [])]),
     })
     if (!response.ok) return { error: `HTTP ${response.status}` }
@@ -358,7 +378,9 @@ export function applyBatchOutcome(
       const positional = outcome.results[index]
       const raw = byClaim.get(claim)
         ?? (positional && !chunkClaims.has(String(positional.claim)) ? positional : undefined)
-      return assessmentFromResponse({
+      const checkedAs = raw?.normalized_claim?.replace(/\s+/g, " ").trim()
+      const completed = checkedAs && checkedAs !== claim.replace(/\s+/g, " ").trim()
+      const check = assessmentFromResponse({
         claim: String(raw?.claim ?? claim),
         verdict: String(raw?.assessment?.verdict ?? "unverified"),
         confidence: Number(raw?.assessment?.confidence ?? 0),
@@ -366,6 +388,7 @@ export function applyBatchOutcome(
         citations: mapBackendCitations(raw?.citations ?? []),
         checkedAt: String(raw?.checked_at ?? now()),
       })
+      return completed ? { ...check, checkedAs } : check
     })
   }
   const explanation = outcome && "error" in outcome

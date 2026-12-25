@@ -46,7 +46,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   await chrome.sidePanel.open({ tabId: tab.id })
   await chrome.storage.local.set({
-    [PENDING_SELECTION_KEY]: { text: claimText, url: tab.url ?? "", ts: Date.now() },
+    [PENDING_SELECTION_KEY]: { text: claimText, url: tab.url ?? "", tabId: tab.id, ts: Date.now() },
   })
   notifyPanel({ type: "CHECK_SELECTION" })
 })

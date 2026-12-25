@@ -79,4 +79,24 @@ describe("checkClaims", () => {
     await expect(run(["a", "b", "c", "d", "e", "f"], fetchFn, memoryCache(), controller.signal)).rejects.toThrow()
     expect(asked.length).toBeLessThanOrEqual(3)
   })
+
+  it("sends the page's title, site and date, and remembers results per page", async () => {
+    const bodies: unknown[] = []
+    const fetchFn = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return supported("Prices fell in August.")
+    }) as typeof fetch
+    const cache = memoryCache()
+    const check = (publishedDate?: string) => checkClaims(["Prices fell in August."], {
+      settings: DEFAULT_SETTINGS, cache, fetchFn, onResult: () => undefined,
+      page: { title: "CPI", url: "https://www.rte.ie/news/1?user=me", publishedDate },
+    })
+    await check("2024-09-12")
+    await check("2024-09-12")
+    await check()
+    expect(bodies).toEqual([
+      { claims: ["Prices fell in August."], context: { title: "CPI", site: "www.rte.ie", published_date: "2024-09-12" } },
+      { claims: ["Prices fell in August."], context: { title: "CPI", site: "www.rte.ie" } },
+    ])
+  })
 })

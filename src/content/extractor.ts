@@ -182,6 +182,27 @@ function extractYouTubeCaptions(): string {
   return `${title}. ${description}`.trim()
 }
 
+/* ───────── Publication date ───────── */
+
+const YEAR_MS = 365 * 24 * 60 * 60 * 1000
+
+/** The page's publication date as YYYY-MM-DD, or undefined if unknown or unhelpful. */
+function publicationDate(): string | undefined {
+  const structured = Array.from(document.querySelectorAll('script[type="application/ld+json"]'), (el) => el.textContent ?? "").join("\n")
+  const published =
+    document.querySelector('meta[property="article:published_time"], meta[itemprop="datePublished"], meta[name="date"]')?.getAttribute("content") ??
+    /"datePublished"\s*:\s*"([^"]+)"/.exec(structured)?.[1] ??
+    document.querySelector("article time[datetime], main time[datetime]")?.getAttribute("datetime")
+  const modified =
+    document.querySelector('meta[property="article:modified_time"]')?.getAttribute("content") ??
+    /"dateModified"\s*:\s*"([^"]+)"/.exec(structured)?.[1]
+  const date = /^\d{4}-\d{2}-\d{2}/.exec(published ?? "")?.[0]
+  // A page kept up to date for years, such as an encyclopedia entry, says
+  // nothing about when its sentences were written.
+  if (date && modified && Date.parse(modified) - Date.parse(date) > YEAR_MS) return undefined
+  return date
+}
+
 /* ───────── Public API ───────── */
 
 function collectPagePayload(): PagePayload {
@@ -208,6 +229,7 @@ function collectPagePayload(): PagePayload {
     text: text.slice(0, MAX_PAGE_TEXT),
     url: window.location.href,
     kind,
+    publishedDate: publicationDate(),
   }
 }
 

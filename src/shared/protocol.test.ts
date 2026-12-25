@@ -1,4 +1,4 @@
-import { assessmentFromResponse } from "./protocol"
+import { applyBatchOutcome, assessmentFromResponse } from "./protocol"
 
 describe("assessmentFromResponse", () => {
   const validCitation = {
@@ -136,5 +136,17 @@ describe("assessmentFromResponse", () => {
 
     expect(assessment.explanation).toBe("Calling a budget the best is a value judgement.")
     expect(assessment.needsHumanReview).toBe(false)
+  })
+})
+
+describe("how a claim was read", () => {
+  const outcome = (normalized_claim?: string) => applyBatchOutcome(["Prices fell in August."], {
+    results: [{ claim: "Prices fell in August.", normalized_claim, assessment: { verdict: "unverified", explanation: "x" }, citations: [] }],
+  } as never)[0].checkedAs
+
+  it("is reported only when it differs from the sentence on the page", () => {
+    expect(outcome("In Ireland, prices fell in August 2024.")).toBe("In Ireland, prices fell in August 2024.")
+    expect(outcome("Prices  fell in August.")).toBeUndefined()
+    expect(outcome()).toBeUndefined()
   })
 })

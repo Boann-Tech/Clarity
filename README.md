@@ -28,7 +28,7 @@ Clarity sits in your browser sidebar and does the legwork — it reads the page,
 1. **Open** any article, post or YouTube video
 2. **Click** the Clarity icon → the side panel opens
 3. **Press** "Check claims on this page" → Clarity picks out the most checkable sentences and lists them
-4. **Review** each claim as its result arrives: the verdict, and the passage from each source that supports or contradicts it
+4. **Review** each claim as its result arrives: the verdict, and the passage from each source that supports or contradicts it. If a sentence needed its country or year filled in from the page, "Checked as" shows how it was read
 
 To check one sentence, select it, right-click and choose **Check this claim with Clarity**. For a YouTube video, open its transcript first ("…more", then "Show transcript").
 
@@ -54,8 +54,9 @@ Not all sources are equal. Clarity ranks them by authority and independence:
 
 | Tier | Sources |
 |---|---|
-| **Primary** | Government statistics, WHO, CDC, legislation, central banks, court filings, peer-reviewed research |
+| **Primary** | Government statistics, WHO, CDC, legislation, central banks, court filings, leading journals, Cochrane reviews |
 | **Fact check** | Reuters, AP, PolitiFact, Snopes, FactCheck.org, Full Fact |
+| **Research paper** | Papers in PubMed and PubMed Central (shown as evidence, but one study is never enough for a verdict) |
 | **Secondary** | BBC, Guardian, NYT (shown as evidence, but never enough for a verdict) |
 
 Unverified blogs, anonymous forum posts, AI-generated content, and social media are never used as evidence.
@@ -117,7 +118,7 @@ python3.12 -m piptools compile --generate-hashes --allow-unsafe --output-file re
 - `GET /api/health` — Health check
 - `GET /api/metrics` — Per-process operational counters (see [Operational metrics](#operational-metrics) below)
 
-**Evidence pipeline:** Normalize claim → LLM-generated search queries → Look up official statistics and search, trying a further query only if the last found too few authoritative pages → Merge and deduplicate candidate URLs *before* fetching (a URL surfaced by more than one generated query is fetched and classified once, not once per query) → Fetch pages → Extract relevant passages → Classify source tier → Deduplicate and rank → the configured LLM classifies passages and synthesizes a constrained verdict. The "misleading" verdict's 2-independent-sources rule also collapses citations under common ownership (e.g. bbc.co.uk/bbc.com, or PolitiFact/its owner the Poynter Institute) so they can't satisfy the requirement together.
+**Evidence pipeline:** Normalize claim → LLM-generated search queries → Look up official statistics and search, trying a further query only if the last found too few authoritative pages → If no trusted source settles the claim, search once more for published fact checks → Merge and deduplicate candidate URLs *before* fetching (a URL surfaced by more than one generated query is fetched and classified once, not once per query) → Fetch pages → Extract relevant passages → Classify source tier → Deduplicate and rank → the configured LLM classifies passages and synthesizes a constrained verdict. The "misleading" verdict's 2-independent-sources rule also collapses citations under common ownership (e.g. bbc.co.uk/bbc.com, or PolitiFact/its owner the Poynter Institute) so they can't satisfy the requirement together.
 
 ### LLM providers
 
@@ -155,6 +156,13 @@ CLARITY_LLM_MODEL=deepseek-chat
 CLARITY_LLM_PROVIDER=groq
 CLARITY_LLM_API_KEY=gsk_...
 CLARITY_LLM_MODEL=llama-3.3-70b-versatile
+
+# Example: Azure OpenAI, through its OpenAI-compatible v1 endpoint
+CLARITY_LLM_PROVIDER=custom
+CLARITY_LLM_BASE_URL=https://<your-resource>.openai.azure.com/openai/v1
+CLARITY_LLM_API_KEY=...
+CLARITY_LLM_MODEL=<deployment name>
+CLARITY_LLM_MAX_TOKENS_PARAM=max_completion_tokens
 
 # Example: OpenRouter with attribution headers
 CLARITY_LLM_PROVIDER=openrouter
@@ -219,7 +227,7 @@ backend/app/
 
 Key design decisions:
 
-- **Privacy by design:** Text is only extracted when you click "Check claims" — never automatically. Claims are picked out in the browser, and only those sentences are sent to the backend, which passes them to your search and model providers. No data leaves without your action. No cookies, full DOM, or browsing history is ever collected.
+- **Privacy by design:** Text is only extracted when you click "Check claims" — never automatically. Claims are picked out in the browser, and only those sentences are sent to the backend, with the page's title, publication date and site name (never its full address) so that "prices fell in August" can be understood. The backend passes them to your search and model providers. No data leaves without your action. No cookies, full DOM, or browsing history is ever collected.
 - **No bundled secrets:** The extension ships with no API keys or service credentials. The backend URL and optional API token are entered in Settings and stored locally.
 - **Evidence before verdict:** The protocol contract enforces that a verdict requires fetched-and-validated source citations. The LLM can't fabricate a conclusion.
 - **No remote code:** All logic is bundled. No eval, no remote scripts, no CSP violations.

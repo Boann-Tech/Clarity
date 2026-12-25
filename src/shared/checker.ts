@@ -6,8 +6,8 @@
  * then costs only itself: the rest still appear, as soon as they are ready.
  */
 
-import type { AppSettings, ClaimCheck } from "./protocol.js"
-import { applyBatchOutcome, fetchBatchAssessments } from "./protocol.js"
+import type { AppSettings, ClaimCheck, PagePayload } from "./protocol.js"
+import { applyBatchOutcome, fetchBatchAssessments, pageContext } from "./protocol.js"
 
 const CONCURRENCY = 3
 const CACHE_TTL_MS = 30 * 60 * 1000
@@ -15,18 +15,18 @@ const CACHE_PREFIX = "clarity_result:"
 
 /** Remembers results until the browser closes. */
 export interface ResultCache {
-  get(claim: string): Promise<ClaimCheck | undefined>
-  set(claim: string, result: ClaimCheck): Promise<void>
+  get(key: string): Promise<ClaimCheck | undefined>
+  set(key: string, result: ClaimCheck): Promise<void>
 }
 
 export const sessionCache: ResultCache = {
-  async get(claim) {
-    const key = CACHE_PREFIX + claim
-    const entry = (await chrome.storage.session.get(key))[key] as { result: ClaimCheck; at: number } | undefined
+  async get(key) {
+    const stored = CACHE_PREFIX + key
+    const entry = (await chrome.storage.session.get(stored))[stored] as { result: ClaimCheck; at: number } | undefined
     return entry && Date.now() - entry.at < CACHE_TTL_MS ? entry.result : undefined
   },
-  async set(claim, result) {
-    await chrome.storage.session.set({ [CACHE_PREFIX + claim]: { result, at: Date.now() } })
+  async set(key, result) {
+    await chrome.storage.session.set({ [CACHE_PREFIX + key]: { result, at: Date.now() } })
   },
 }
 
@@ -39,13 +39,16 @@ export interface CheckOptions {
   settings: AppSettings
   cache: ResultCache
   onResult: (index: number, result: ClaimCheck) => void
+  /** The page the claims come from. */
+  page?: Pick<PagePayload, "title" | "url" | "publishedDate">
   signal?: AbortSignal
   fetchFn?: typeof fetch
 }
 
 /** Check every claim. Resolves when all are reported; rejects only if aborted. */
 export async function checkClaims(claims: string[], options: CheckOptions): Promise<void> {
-  const { settings, cache, onResult, signal, fetchFn } = options
+  const { settings, cache, onResult, signal, fetchFn, page } = options
+  const context = page && pageContext(page)
   let next = 0
   // Once the backend is unreachable or refuses the token, every other claim
   // would fail the same way, so report that without asking again.
@@ -56,16 +59,18 @@ export async function checkClaims(claims: string[], options: CheckOptions): Prom
       signal?.throwIfAborted()
       const index = next++
       const claim = claims[index]
-      const cached = await cache.get(claim).catch(() => undefined)
+      // The same sentence can mean different things on different pages.
+      const key = context ? `${claim}\n${JSON.stringify(context)}` : claim
+      const cached = await cache.get(key).catch(() => undefined)
       if (cached) {
         onResult(index, cached)
         continue
       }
-      const outcome = blocked ? blocked.outcome : await fetchBatchAssessments([claim], settings, fetchFn, signal)
+      const outcome = blocked ? blocked.outcome : await fetchBatchAssessments([claim], settings, fetchFn, signal, context)
       if (outcome === null || ("error" in outcome && outcome.error === "HTTP 401")) blocked = { outcome }
       const [result] = applyBatchOutcome([claim], outcome)
       onResult(index, result)
-      if (isWorthRemembering(result)) await cache.set(claim, result).catch(() => undefined)
+      if (isWorthRemembering(result)) await cache.set(key, result).catch(() => undefined)
     }
   }
 

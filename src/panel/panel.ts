@@ -52,6 +52,7 @@ type HistoryEntry = Omit<ClaimCheck, "citations"> & { citations?: Citation[]; ur
 interface PendingSelection {
   text: string
   url: string
+  tabId?: number
   ts: number
 }
 
@@ -173,6 +174,7 @@ const RELATION_LABELS: Record<Relation, string> = {
 const TIER_LABELS: Record<Citation["sourceTier"], string> = {
   primary: "Primary source",
   fact_check: "Fact checker",
+  research_paper: "Research paper",
   secondary_news: "News report",
 }
 const SOURCES_SHOWN = 3
@@ -233,7 +235,9 @@ function assessmentNodes(check: ClaimCheck): Node[] {
   const row = el("div", "verdict-row", "", verdictBadge(check))
   const decided = check.verdict === "supported" || check.verdict === "contradicted" || check.verdict === "misleading"
   if (decided) row.append(el("span", "confidence", `${Math.round(check.confidence * 100)}% confidence`))
-  const nodes: Node[] = [row, el("p", "explanation", check.explanation), ...sourceList(check.citations)]
+  const nodes: Node[] = [row]
+  if (check.checkedAs) nodes.push(el("p", "checked-as", `Checked as: ${check.checkedAs}`))
+  nodes.push(el("p", "explanation", check.explanation), ...sourceList(check.citations))
   if (decided && check.needsHumanReview) {
     nodes.push(el("p", "review-flag", "⚑ Low confidence. Read the sources before relying on this."))
   }
@@ -313,7 +317,7 @@ function setRunning(controller: AbortController | undefined) {
   resultsEl.setAttribute("aria-busy", String(Boolean(controller)))
 }
 
-async function runCheck(claims: string[], cards: HTMLElement[], url: string, tabId?: number) {
+async function runCheck(claims: string[], cards: HTMLElement[], url: string, page?: PagePayload, tabId?: number) {
   const controller = new AbortController()
   setRunning(controller)
   progressBar.style.width = "0%"
@@ -329,6 +333,7 @@ async function runCheck(claims: string[], cards: HTMLElement[], url: string, tab
       settings: await getSettings(),
       cache: sessionCache,
       signal: controller.signal,
+      page,
       onResult: (index, result) => {
         if (controller.signal.aborted) return
         done.push(result)
@@ -433,7 +438,7 @@ async function checkPage(tab?: chrome.tabs.Tab) {
   sourcePage.hidden = false
   const cards = claims.map(pendingCard)
   resultsEl.append(...cards)
-  await runCheck(claims, cards, payload.url, tab.id)
+  await runCheck(claims, cards, payload.url, payload, tab.id)
 }
 
 checkBtn.addEventListener("click", () => {
@@ -443,7 +448,7 @@ checkBtn.addEventListener("click", () => {
 
 /* ───────── Check one selected claim (right-click menu) ───────── */
 
-async function checkSelection({ text, url }: PendingSelection) {
+async function checkSelection({ text, url, tabId }: PendingSelection) {
   const claim = text.replace(/\s+/g, " ").trim().slice(0, MAX_CLAIM_LENGTH)
   running?.abort()
   showTab("Check")
@@ -455,7 +460,10 @@ async function checkSelection({ text, url }: PendingSelection) {
   emptyState.hidden = true
   const card = pendingCard(claim)
   resultsEl.prepend(card)
-  await runCheck([claim], [card], url)
+  // Choosing the menu item also gives access to the page. The check can go
+  // ahead without the page's details if it can't be read, such as a PDF.
+  const page = tabId === undefined ? undefined : await readPage(tabId).catch(() => undefined)
+  await runCheck([claim], [card], url, page)
 }
 
 /** A right-click "Check this claim" hands off the selection two ways: a
