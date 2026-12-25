@@ -1,48 +1,40 @@
 /**
- * Side Panel — Clarity claim assessment results in a compact,
- * evidence-first card UI with tabs for Check, History, and Settings.
+ * Side panel: finds the claims on a page, checks them and shows the evidence,
+ * with tabs for Check, History and Settings.
  */
 
-import type { AppSettings, ClaimCheck } from "../shared/protocol.js"
+import { checkClaims, sessionCache } from "../shared/checker.js"
+import { extractCandidates, selectCheckableClaims } from "../shared/claims.js"
+import type { AppSettings, Citation, ClaimCheck, PagePayload, Relation } from "../shared/protocol.js"
 import {
   DEFAULT_SETTINGS,
   assessPageUrl,
+  checkReadiness,
   mergeHistory,
   normalizeBackendUrl,
   resolveSettings,
-  testBackendConnection,
 } from "../shared/protocol.js"
 
 /* ───────── DOM refs ───────── */
 
-const checkBtn = document.getElementById("checkBtn") as HTMLButtonElement
-const resultsEl = document.getElementById("results") as HTMLDivElement
-const emptyState = document.getElementById("emptyState") as HTMLDivElement
-const statusBadge = document.getElementById("statusBadge") as HTMLSpanElement
-const progressBar = document.getElementById("progressBar") as HTMLDivElement
-const progressContainer = document.getElementById("progressContainer") as HTMLDivElement
+const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
-// Tab refs
-const tabCheck = document.getElementById("tabCheck") as HTMLButtonElement
-const tabHistory = document.getElementById("tabHistory") as HTMLButtonElement
-const tabSettings = document.getElementById("tabSettings") as HTMLButtonElement
-const panelCheck = document.getElementById("panelCheck") as HTMLDivElement
-const panelHistory = document.getElementById("panelHistory") as HTMLDivElement
-const panelSettings = document.getElementById("panelSettings") as HTMLDivElement
+const checkBtn = byId<HTMLButtonElement>("checkBtn")
+const resultsEl = byId<HTMLDivElement>("results")
+const emptyState = byId<HTMLDivElement>("emptyState")
+const statusBadge = byId<HTMLSpanElement>("statusBadge")
+const progressBar = byId<HTMLDivElement>("progressBar")
+const progressContainer = byId<HTMLDivElement>("progressContainer")
+const readinessNotice = byId<HTMLDivElement>("readinessNotice")
+const sourcePage = byId<HTMLParagraphElement>("sourcePage")
 
-// Settings refs
-const settingsBackendUrl = document.getElementById("settingsBackendUrl") as HTMLInputElement
-const settingsBackendToken = document.getElementById("settingsBackendToken") as HTMLInputElement
-const settingsMaxClaims = document.getElementById("settingsMaxClaims") as HTMLInputElement
-const settingsStatus = document.getElementById("settingsStatus") as HTMLSpanElement
-const saveSettingsBtn = document.getElementById("saveSettingsBtn") as HTMLButtonElement
-const resetSettingsBtn = document.getElementById("resetSettingsBtn") as HTMLButtonElement
-const testConnectionBtn = document.getElementById("testConnectionBtn") as HTMLButtonElement
-const testConnectionStatus = document.getElementById("testConnectionStatus") as HTMLSpanElement
+const settingsBackendUrl = byId<HTMLInputElement>("settingsBackendUrl")
+const settingsBackendToken = byId<HTMLInputElement>("settingsBackendToken")
+const settingsMaxClaims = byId<HTMLInputElement>("settingsMaxClaims")
+const settingsStatus = byId<HTMLSpanElement>("settingsStatus")
+const testConnectionStatus = byId<HTMLSpanElement>("testConnectionStatus")
 
-// History refs
-const historyList = document.getElementById("historyList") as HTMLDivElement
-const clearHistoryBtn = document.getElementById("clearHistoryBtn") as HTMLButtonElement
+const historyList = byId<HTMLDivElement>("historyList")
 
 /* ───────── Constants ───────── */
 
@@ -51,15 +43,11 @@ const SETTINGS_KEY = "clarity_settings"
 const PENDING_SELECTION_KEY = "clarity_pending_selection"
 const MAX_HISTORY = 50
 const PENDING_SELECTION_MAX_AGE_MS = 15_000
+const MIN_CLAIM_LENGTH = 10
+const MAX_CLAIM_LENGTH = 500
 
-interface HistoryEntry {
-  claim: string
-  verdict: string
-  confidence: number
-  explanation: string
-  checkedAt: string
-  url: string
-}
+/** Entries saved by version 0.1 have no citations. */
+type HistoryEntry = Omit<ClaimCheck, "citations"> & { citations?: Citation[]; url: string }
 
 interface PendingSelection {
   text: string
@@ -67,48 +55,56 @@ interface PendingSelection {
   ts: number
 }
 
-/* ───────── Tab switching ───────── */
-
-function showTab(tab: "check" | "history" | "settings") {
-  const tabs = [tabCheck, tabHistory, tabSettings] as const
-  const panels = [panelCheck, panelHistory, panelSettings] as const
-  tabs.forEach((t) => t?.classList.remove("tab-active"))
-  panels.forEach((p) => { if (p) p.style.display = "none" })
-
-  if (tab === "check") {
-    tabCheck?.classList.add("tab-active")
-    if (panelCheck) panelCheck.style.display = "block"
-  } else if (tab === "history") {
-    tabHistory?.classList.add("tab-active")
-    if (panelHistory) panelHistory.style.display = "block"
-    renderHistory()
-  } else {
-    tabSettings?.classList.add("tab-active")
-    if (panelSettings) panelSettings.style.display = "block"
-    loadSettings()
-  }
-}
-
-tabCheck.addEventListener("click", () => showTab("check"))
-tabHistory.addEventListener("click", () => showTab("history"))
-tabSettings.addEventListener("click", () => showTab("settings"))
-
 /* ───────── Helpers ───────── */
 
-function setStatus(text: string, active = false) {
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K, className = "", text = "", ...children: Node[]
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text) node.textContent = text
+  node.append(...children)
+  return node
+}
+
+function setStatus(text: string, kind: "" | "active" | "error" = "") {
   statusBadge.textContent = text
-  statusBadge.className = `status-badge${active ? " active" : ""}`
+  statusBadge.className = `status-badge ${kind}`
 }
 
-function setLoading(loading: boolean) {
-  checkBtn.disabled = loading
-  checkBtn.textContent = loading ? "Checking..." : "Check claims on this page"
-  progressContainer.style.display = loading ? "block" : "none"
+function showMessage(...paragraphs: string[]) {
+  emptyState.replaceChildren(...paragraphs.map((text) => el("p", "", text)))
+  emptyState.hidden = false
 }
 
-function setProgress(pct: number) {
-  progressBar.style.width = `${pct}%`
+/* ───────── Tabs ───────── */
+
+const TABS = ["Check", "History", "Settings"] as const
+type Tab = (typeof TABS)[number]
+
+function showTab(active: Tab) {
+  for (const tab of TABS) {
+    const button = byId<HTMLButtonElement>(`tab${tab}`)
+    button.setAttribute("aria-selected", String(tab === active))
+    button.tabIndex = tab === active ? 0 : -1
+    byId(`panel${tab}`).hidden = tab !== active
+  }
+  if (active === "Check") void refreshReadiness()
+  if (active === "History") void renderHistory()
+  if (active === "Settings") void loadSettings()
 }
+
+TABS.forEach((tab, index) => {
+  const button = byId<HTMLButtonElement>(`tab${tab}`)
+  button.addEventListener("click", () => showTab(tab))
+  button.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0
+    if (!step) return
+    const target = TABS[(index + step + TABS.length) % TABS.length]
+    showTab(target)
+    byId(`tab${target}`).focus()
+  })
+})
 
 /* ───────── Settings ───────── */
 
@@ -122,43 +118,140 @@ async function getSettings(): Promise<AppSettings> {
 }
 
 async function loadSettings() {
-  const s = await getSettings()
-  settingsBackendUrl.value = s.backendUrl
-  settingsBackendToken.value = s.backendToken
-  settingsMaxClaims.value = String(s.maxClaims)
-}
-
-async function saveSettings() {
-  const settings: AppSettings = {
-    backendUrl: normalizeBackendUrl(settingsBackendUrl.value),
-    backendToken: settingsBackendToken.value.trim(),
-    maxClaims: Math.min(Math.max(parseInt(settingsMaxClaims.value) || DEFAULT_SETTINGS.maxClaims, 1), 20),
-  }
-  await chrome.storage.local.set({ [SETTINGS_KEY]: settings })
+  const settings = await getSettings()
   settingsBackendUrl.value = settings.backendUrl
-  settingsStatus.textContent = "Saved"
+  settingsBackendToken.value = settings.backendToken
+  settingsMaxClaims.value = String(settings.maxClaims)
+}
+
+async function storeSettings(settings: AppSettings, message: string) {
+  await chrome.storage.local.set({ [SETTINGS_KEY]: settings })
+  await loadSettings()
+  settingsStatus.textContent = message
   setTimeout(() => { settingsStatus.textContent = "" }, 2000)
 }
 
-async function resetSettings() {
-  await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULT_SETTINGS })
-  settingsBackendUrl.value = DEFAULT_SETTINGS.backendUrl
-  settingsBackendToken.value = DEFAULT_SETTINGS.backendToken
-  settingsMaxClaims.value = String(DEFAULT_SETTINGS.maxClaims)
-  settingsStatus.textContent = "Defaults restored"
-  setTimeout(() => { settingsStatus.textContent = "" }, 2000)
+/** Warn before a check, not after it, when the backend can't give verdicts. */
+async function refreshReadiness() {
+  const settings = await getSettings()
+  const { level, message } = await checkReadiness(settings.backendUrl, settings.backendToken)
+  readinessNotice.hidden = level === "ready"
+  readinessNotice.className = `notice ${level}`
+  readinessNotice.textContent = message
 }
 
 async function testConnection() {
+  testConnectionStatus.className = "settings-status"
   testConnectionStatus.textContent = "Testing…"
-  const ok = await testBackendConnection(settingsBackendUrl.value, settingsBackendToken.value.trim())
-  testConnectionStatus.textContent = ok ? "Connected" : "Could not reach backend"
-  setTimeout(() => { testConnectionStatus.textContent = "" }, 3000)
+  const { level, message } = await checkReadiness(settingsBackendUrl.value, settingsBackendToken.value.trim())
+  testConnectionStatus.className = `settings-status ${level}`
+  testConnectionStatus.textContent = message
 }
 
-saveSettingsBtn.addEventListener("click", saveSettings)
-resetSettingsBtn.addEventListener("click", resetSettings)
-testConnectionBtn.addEventListener("click", testConnection)
+byId("saveSettingsBtn").addEventListener("click", () => storeSettings(resolveSettings({
+  backendUrl: normalizeBackendUrl(settingsBackendUrl.value),
+  backendToken: settingsBackendToken.value.trim(),
+  maxClaims: parseInt(settingsMaxClaims.value) || DEFAULT_SETTINGS.maxClaims,
+}), "Saved"))
+byId("resetSettingsBtn").addEventListener("click", () => storeSettings(DEFAULT_SETTINGS, "Defaults restored"))
+byId("testConnectionBtn").addEventListener("click", testConnection)
+
+/* ───────── Claim cards ───────── */
+
+const VERDICT_LABELS: Record<string, string> = {
+  supported: "Supported",
+  contradicted: "Contradicted",
+  misleading: "Misleading",
+  unverified: "Unverified",
+  not_checkable: "Not checkable",
+}
+const RELATION_LABELS: Record<Relation, string> = {
+  supports: "Supports",
+  contradicts: "Contradicts",
+  context: "Related",
+}
+const TIER_LABELS: Record<Citation["sourceTier"], string> = {
+  primary: "Primary source",
+  fact_check: "Fact checker",
+  secondary_news: "News report",
+}
+const SOURCES_SHOWN = 3
+
+function verdictBadge(check: Pick<ClaimCheck, "verdict" | "failed">): HTMLSpanElement {
+  if (check.failed) return el("span", "verdict-label verdict-failed", "Not checked")
+  const known = check.verdict in VERDICT_LABELS
+  return el("span", `verdict-label verdict-${known ? check.verdict : "unverified"}`, VERDICT_LABELS[check.verdict] ?? check.verdict)
+}
+
+/** Link to the quoted words themselves, where the browser can find them. */
+function citationUrl(citation: Citation): string {
+  const line = citation.snippet.split("\n").find((text) => text.split(" ").length >= 5)
+  if (!line || citation.url.includes("#")) return citation.url
+  const words = line.replace(/…$/, "").split(" ").slice(0, 8).join(" ")
+  return `${citation.url}#:~:text=${encodeURIComponent(words).replace(/-/g, "%2D")}`
+}
+
+function sourceItem(citation: Citation): HTMLElement {
+  const link = el("a", "", citation.title)
+  link.href = citationUrl(citation)
+  link.target = "_blank"
+  link.rel = "noreferrer"
+  const meta = [citation.publisher, TIER_LABELS[citation.sourceTier], citation.publishedDate].filter(Boolean).join(" · ")
+  const item = el("li", "citation", "",
+    el("div", "citation-head", "", el("span", `relation relation-${citation.relation}`, RELATION_LABELS[citation.relation]), link),
+    el("div", "citation-meta", meta),
+  )
+  if (citation.snippet) {
+    // Clamped to a few lines until opened, so long passages stay readable.
+    item.append(el("details", "passage", "", el("summary", "", citation.snippet)))
+  }
+  return item
+}
+
+function sourceList(citations: Citation[]): Node[] {
+  if (citations.length === 0) return []
+  const nodes: Node[] = [el("ul", "citations", "", ...citations.slice(0, SOURCES_SHOWN).map(sourceItem))]
+  const rest = citations.slice(SOURCES_SHOWN)
+  if (rest.length > 0) {
+    nodes.push(el("details", "more-sources", "",
+      el("summary", "", `${rest.length} more source${rest.length === 1 ? "" : "s"}`),
+      el("ul", "citations", "", ...rest.map(sourceItem)),
+    ))
+  }
+  return nodes
+}
+
+function reportLink(check: ClaimCheck): HTMLElement {
+  const body = `Claim: ${check.claim}\nVerdict: ${check.verdict}\nExplanation: ${check.explanation}\n\nWhat is wrong:\n`
+  const link = el("a", "report-link", "Report a wrong verdict")
+  link.href = `mailto:clarity@boanntech.com?subject=${encodeURIComponent("Incorrect verdict report")}&body=${encodeURIComponent(body)}`
+  return link
+}
+
+/** Everything under the claim itself; shared by results and history. */
+function assessmentNodes(check: ClaimCheck): Node[] {
+  const row = el("div", "verdict-row", "", verdictBadge(check))
+  const decided = check.verdict === "supported" || check.verdict === "contradicted" || check.verdict === "misleading"
+  if (decided) row.append(el("span", "confidence", `${Math.round(check.confidence * 100)}% confidence`))
+  const nodes: Node[] = [row, el("p", "explanation", check.explanation), ...sourceList(check.citations)]
+  if (decided && check.needsHumanReview) {
+    nodes.push(el("p", "review-flag", "⚑ Low confidence. Read the sources before relying on this."))
+  }
+  if (!check.failed) nodes.push(reportLink(check))
+  return nodes
+}
+
+function pendingCard(claim: string): HTMLElement {
+  return el("article", "claim-card pending", "",
+    el("blockquote", "claim-quote", claim),
+    el("p", "explanation", "Looking for evidence…"),
+  )
+}
+
+function fillCard(card: HTMLElement, check: ClaimCheck) {
+  card.className = "claim-card"
+  card.replaceChildren(el("blockquote", "claim-quote", check.claim), ...assessmentNodes(check))
+}
 
 /* ───────── History ───────── */
 
@@ -171,375 +264,241 @@ async function getHistory(): Promise<HistoryEntry[]> {
   }
 }
 
-async function clearHistory() {
+async function saveToHistory(checks: ClaimCheck[], url: string) {
+  const entries = checks.filter((check) => !check.failed).map((check) => ({ ...check, url }))
+  if (entries.length === 0) return
+  await chrome.storage.local.set({ [HISTORY_KEY]: mergeHistory(await getHistory(), entries, MAX_HISTORY) })
+}
+
+async function renderHistory() {
+  const history = await getHistory()
+  if (history.length === 0) {
+    historyList.replaceChildren(el("p", "empty-state", "No checks yet."))
+    return
+  }
+  historyList.replaceChildren(...history.map((entry) => {
+    const summary = el("summary", "", "",
+      el("span", "history-claim", entry.claim),
+      el("span", "history-meta", "", verdictBadge(entry), el("span", "history-date", new Date(entry.checkedAt).toLocaleDateString())),
+    )
+    const card = el("details", "history-card", "", summary, ...assessmentNodes({ ...entry, citations: entry.citations ?? [] }).slice(1))
+    if (assessPageUrl(entry.url) === null) {
+      const page = el("a", "report-link", "Open the page")
+      page.href = entry.url
+      page.target = "_blank"
+      card.append(" · ", page)
+    }
+    return card
+  }))
+}
+
+byId("clearHistoryBtn").addEventListener("click", async () => {
   await chrome.storage.local.set({ [HISTORY_KEY]: [] })
-  historyList.innerHTML = "<p style='color:var(--text-muted);text-align:center;padding:16px;'>No checks yet.</p>"
+  await renderHistory()
+})
+
+/* ───────── Running a check ───────── */
+
+/** The check in progress. Starting another, or pressing Stop, aborts it. */
+let running: AbortController | undefined
+/** Tab the reader asked to check before Chrome had granted access to it. */
+let awaitingAccessTo: number | undefined
+
+const IDLE_LABEL = "Check claims on this page"
+
+function setRunning(controller: AbortController | undefined) {
+  running = controller
+  checkBtn.textContent = controller ? "Stop" : IDLE_LABEL
+  progressContainer.hidden = !controller
+  resultsEl.setAttribute("aria-busy", String(Boolean(controller)))
 }
 
-clearHistoryBtn.addEventListener("click", clearHistory)
-
-function renderHistory() {
-  getHistory().then((history) => {
-    if (history.length === 0) {
-      historyList.innerHTML = "<p style='color:var(--text-muted);text-align:center;padding:16px;'>No checks yet.</p>"
-      return
+async function runCheck(claims: string[], cards: HTMLElement[], url: string, tabId?: number) {
+  const controller = new AbortController()
+  setRunning(controller)
+  progressBar.style.width = "0%"
+  const total = claims.length
+  const done: ClaimCheck[] = []
+  const report = () => {
+    progressBar.style.width = `${(done.length / total) * 100}%`
+    setStatus(`${done.length} of ${total} checked`, "active")
+  }
+  report()
+  try {
+    await checkClaims(claims, {
+      settings: await getSettings(),
+      cache: sessionCache,
+      signal: controller.signal,
+      onResult: (index, result) => {
+        if (controller.signal.aborted) return
+        done.push(result)
+        fillCard(cards[index], result)
+        report()
+        if (tabId !== undefined) highlightOnPage(tabId, done)
+      },
+    })
+    const failed = done.filter((check) => check.failed).length
+    if (failed > 0) setStatus(failed === total ? "not checked" : `${failed} not checked`, "error")
+    else setStatus(`${total} claim${total === 1 ? "" : "s"} checked`)
+  } catch (err) {
+    if (!controller.signal.aborted) {
+      console.error("[Clarity] check failed:", err)
+      setStatus("error", "error")
+    } else if (running === controller) {
+      setStatus("stopped")
     }
-    historyList.innerHTML = ""
-    for (const h of history) {
-      const card = document.createElement("div")
-      card.className = "history-card"
-      card.innerHTML = `
-        <div class="history-claim">"${escapeHtml(h.claim.slice(0, 80))}${h.claim.length > 80 ? "…" : ""}"</div>
-        <div class="history-meta">
-          <span class="verdict-label ${verdictClass(h.verdict)}">${verdictLabel(h.verdict)}</span>
-          <span class="history-date">${new Date(h.checkedAt).toLocaleDateString()}</span>
-        </div>
-      `
-      historyList.appendChild(card)
-    }
-  })
-}
-
-/* ───────── Verdict styling ───────── */
-
-function verdictClass(verdict: string): string {
-  const map: Record<string, string> = {
-    supported: "verdict-supported",
-    contradicted: "verdict-contradicted",
-    misleading: "verdict-misleading",
-    unverified: "verdict-unverified",
+    cards.filter((card) => card.classList.contains("pending")).forEach((card) => card.remove())
+  } finally {
+    if (running === controller) setRunning(undefined)
+    await saveToHistory(done, url)
   }
-  return map[verdict] ?? "verdict-unverified"
 }
 
-function verdictLabel(verdict: string): string {
-  const map: Record<string, string> = {
-    supported: "Supported",
-    contradicted: "Contradicted",
-    misleading: "Misleading",
-    unverified: "Unverified",
-    not_checkable: "Not checkable",
+function highlightOnPage(tabId: number, checks: ClaimCheck[]) {
+  const claims = checks.filter((check) => !check.failed).map((check) => ({ text: check.claim, verdict: check.verdict }))
+  // The page may have been closed or left. Highlights are only a visual aid.
+  chrome.tabs.sendMessage(tabId, { type: "HIGHLIGHT_CLAIMS", claims }).catch(() => undefined)
+}
+
+/* ───────── Check the page ───────── */
+
+async function readPage(tabId: number): Promise<PagePayload> {
+  try {
+    return await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT" })
+  } catch {
+    // Not injected yet. This happens only after the reader asks for a check,
+    // and only on a page they have given access to (activeTab).
+    // injectImmediately: otherwise Chrome waits for the page to finish loading,
+    // and one slow advert can hold that up indefinitely.
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content/extractor.js"], injectImmediately: true })
+    return await chrome.tabs.sendMessage(tabId, { type: "GET_PAGE_TEXT" })
   }
-  return map[verdict] ?? verdict
 }
 
-function confidenceColor(confidence: number): string {
-  if (confidence >= 0.7) return "var(--green)"
-  if (confidence >= 0.4) return "var(--amber)"
-  return "var(--red)"
+function clearResults() {
+  resultsEl.querySelectorAll(".claim-card").forEach((card) => card.remove())
+  emptyState.hidden = true
+  sourcePage.hidden = true
 }
 
-function escapeHtml(s: string): string {
-  const div = document.createElement("div")
-  div.textContent = s
-  return div.innerHTML
-}
+async function checkPage(tab?: chrome.tabs.Tab) {
+  tab ??= (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+  if (!tab?.id) return
+  awaitingAccessTo = undefined
+  clearResults()
 
-/* ───────── Render results ───────── */
-
-function buildClaimCard(c: ClaimCheck): HTMLDivElement {
-  const card = document.createElement("div")
-  card.className = "claim-card"
-
-  // Claim quote
-  const quote = document.createElement("div")
-  quote.className = "claim-quote"
-  quote.textContent = `"${c.claim}"`
-  card.appendChild(quote)
-
-  // Verdict row
-  const verdictRow = document.createElement("div")
-  verdictRow.className = "verdict-row"
-  const vLabel = document.createElement("span")
-  vLabel.className = `verdict-label ${verdictClass(c.verdict)}`
-  vLabel.textContent = verdictLabel(c.verdict)
-  verdictRow.appendChild(vLabel)
-
-  // Confidence score
-  const confScore = document.createElement("span")
-  confScore.style.cssText = "font-size:11px;color:var(--text-muted);margin-left:auto;"
-  confScore.textContent = `${Math.round(c.confidence * 100)}% confidence`
-  verdictRow.appendChild(confScore)
-
-  card.appendChild(verdictRow)
-
-  // Confidence bar
-  if (c.confidence > 0) {
-    const bar = document.createElement("div")
-    bar.className = "confidence-bar"
-    const fill = document.createElement("div")
-    fill.className = "confidence-fill"
-    fill.style.width = `${c.confidence * 100}%`
-    fill.style.background = confidenceColor(c.confidence)
-    bar.appendChild(fill)
-    card.appendChild(bar)
+  // Chrome hides a tab's address until the reader grants access by clicking
+  // the toolbar icon, and withdraws it when they move to another site.
+  if (!tab.url) {
+    awaitingAccessTo = tab.id
+    setStatus("needs access")
+    showMessage(
+      "Click the Clarity icon in the Chrome toolbar to let it read this page. The check will then start.",
+      "Chrome asks for this each time you move to a new site, so Clarity never reads a page you haven't chosen.",
+    )
+    return
   }
-
-  // Explanation
-  const expl = document.createElement("div")
-  expl.className = "explanation"
-  expl.textContent = c.explanation
-  card.appendChild(expl)
-
-  // Citations
-  if (c.citations.length > 0) {
-    const citSection = document.createElement("div")
-    citSection.className = "citations"
-    for (const src of c.citations) {
-      const cit = document.createElement("div")
-      cit.className = "citation"
-      const link = document.createElement("a")
-      link.href = src.url
-      link.textContent = src.title
-      link.target = "_blank"
-      cit.appendChild(link)
-
-      const meta = document.createElement("div")
-      meta.className = "citation-meta"
-      meta.textContent = `${src.publisher} · ${src.publishedDate || "no date"} · ${src.sourceTier}`
-      cit.appendChild(meta)
-
-      citSection.appendChild(cit)
-    }
-    card.appendChild(citSection)
-  }
-
-  // Needs human review flag
-  if (c.needsHumanReview) {
-    const hr = document.createElement("div")
-    hr.style.cssText = "font-size:11px; color:var(--amber); margin-top:6px;"
-    hr.textContent = "⚑ Review recommended — confidence is low or evidence is limited."
-    card.appendChild(hr)
-  }
-
-  // Report incorrect button
-  const reportRow = document.createElement("div")
-  reportRow.style.cssText = "margin-top:8px; font-size:11px;"
-  const reportLink = document.createElement("a")
-  reportLink.href = `mailto:clarity@boanntech.com?subject=Incorrect%20verdict%20report&body=Claim:%20${encodeURIComponent(c.claim)}%0AVerdict:%20${c.verdict}%0AConfidence:%20${c.confidence}%0A`
-  reportLink.textContent = "Report incorrect"
-  reportLink.style.cssText = "color:var(--text-muted);text-decoration:none;"
-  reportLink.addEventListener("click", () => {
-    setTimeout(() => {
-      const thanks = document.createElement("span")
-      thanks.textContent = " ✓ Thanks"
-      thanks.style.cssText = "color:var(--green);"
-      reportRow.appendChild(thanks)
-    }, 100)
-  })
-  reportRow.appendChild(reportLink)
-  card.appendChild(reportRow)
-
-  return card
-}
-
-function renderClaims(claims: ClaimCheck[]) {
-  emptyState.style.display = "none"
-
-  const existing = resultsEl.querySelectorAll(".claim-card")
-  existing.forEach((el) => el.remove())
-
-  if (claims.length === 0) {
-    emptyState.innerHTML = "<p>No checkable factual claims were found on this page.</p>"
-    emptyState.style.display = "block"
+  const ineligible = assessPageUrl(tab.url)
+  if (ineligible) {
+    setStatus("can't check")
+    showMessage(ineligible)
     return
   }
 
-  for (const c of claims) {
-    resultsEl.appendChild(buildClaimCard(c))
-  }
-}
-
-/** Add one ad-hoc claim (from the right-click "Check this claim" menu) to
- * the top of the results without discarding whatever's already there.
- */
-function prependClaim(claim: ClaimCheck) {
-  emptyState.style.display = "none"
-  resultsEl.insertBefore(buildClaimCard(claim), resultsEl.firstChild)
-}
-
-/* ───────── Highlight checked claims on the page ───────── */
-
-async function highlightCheckedClaims(tabId: number, claims: ClaimCheck[]) {
-  const targets = claims
-    .filter((c) => c.verdict !== "not_checkable")
-    .map((c) => ({ text: c.claim, verdict: c.verdict }))
+  let payload: PagePayload
   try {
-    await chrome.tabs.sendMessage(tabId, { type: "HIGHLIGHT_CLAIMS", claims: targets })
-  } catch {
-    // Content script may be gone (page navigated away mid-check) — highlighting
-    // is a visual aid, not required for the check itself to have succeeded.
+    setStatus("reading page…", "active")
+    payload = await readPage(tab.id)
+  } catch (err) {
+    console.error("[Clarity] could not read the page:", err)
+    setStatus("error", "error")
+    showMessage("Clarity could not read this page. Reload it, click the Clarity icon in the toolbar and try again.")
+    return
   }
-}
 
-/* ───────── Main action ───────── */
-
-async function checkPage() {
-  setLoading(true)
-  setStatus("scanning...", true)
-  setProgress(10)
-
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (!tab?.id) throw new Error("No active tab")
-
-    const eligibility = assessPageUrl(tab.url ?? "")
-    if (eligibility) {
-      emptyState.innerHTML = `<p>${escapeHtml(eligibility)}</p>`
-      emptyState.style.display = "block"
-      setStatus("ineligible")
-      return
-    }
-
-    setProgress(25)
-    const pageResponse = await chrome.runtime.sendMessage({
-      type: "GET_PAGE_TEXT_FOR_TAB",
-      data: { tabId: tab.id },
-    })
-    if (pageResponse?.error) throw new Error(pageResponse.error)
-    const payload = pageResponse
-
-    if (!payload?.text || payload.text.length < 50) {
-      const kind = String(payload?.kind ?? "unknown page")
-      const length = typeof payload?.text === "string" ? payload.text.length : 0
-      emptyState.innerHTML = `<p>Clarity captured only ${length} readable characters from this ${escapeHtml(kind)} page. Reload the extension and webpage, then try a public article or post.</p>`
-      emptyState.style.display = "block"
-      setStatus("no text")
-      return
-    }
-
-    setProgress(50)
-    setStatus("verifying...", true)
-
-    const settings = await getSettings()
-    const response = await chrome.runtime.sendMessage({
-      type: "CHECK_PAGE",
-      payload,
-      settings: { maxClaims: settings.maxClaims },
-    })
-
-    setProgress(90)
-
-    if (response.error) {
-      emptyState.innerHTML = `<p>Error: ${escapeHtml(response.error)}</p>`
-      emptyState.style.display = "block"
-      setStatus("error")
-      return
-    }
-
-    setProgress(100)
-    setStatus(`${response.claims.length} claims`)
-
-    // Check for backend offline indicator in any claim
-    const hasOffline = response.claims.some(
-      (c: ClaimCheck) => c.explanation.includes("Offline") || c.explanation.includes("could not be reached"),
+  const { maxClaims } = await getSettings()
+  const claims = selectCheckableClaims(extractCandidates(payload), maxClaims)
+  if (claims.length === 0) {
+    setStatus("no claims")
+    showMessage(
+      payload.kind === "youtube"
+        ? "No checkable claims were found. Open the video's transcript (“…more”, then “Show transcript”) and check again."
+        : "No checkable factual claims were found on this page.",
+      "To check a particular sentence, select it, right-click and choose “Check this claim with Clarity”.",
     )
-    if (hasOffline) {
-      setStatus("offline")
-    }
-
-    renderClaims(response.claims)
-    void highlightCheckedClaims(tab.id, response.claims)
-
-    // Save to history — one merged write, newest first
-    const entries: HistoryEntry[] = response.claims.map((c: ClaimCheck) => ({
-      claim: c.claim,
-      verdict: c.verdict,
-      confidence: c.confidence,
-      explanation: c.explanation,
-      checkedAt: c.checkedAt,
-      url: payload.url || "",
-    }))
-    const merged = mergeHistory(await getHistory(), entries, MAX_HISTORY)
-    await chrome.storage.local.set({ [HISTORY_KEY]: merged })
-  } catch (err) {
-    emptyState.innerHTML = "<p>Could not communicate with this page. Reload and try again.</p>"
-    emptyState.style.display = "block"
-    setStatus("error")
-    console.error("[Clarity] panel error:", err)
-  } finally {
-    setLoading(false)
+    return
   }
+
+  sourcePage.textContent = `From: ${payload.title}`
+  sourcePage.hidden = false
+  const cards = claims.map(pendingCard)
+  resultsEl.append(...cards)
+  await runCheck(claims, cards, payload.url, tab.id)
 }
 
-/* ───────── Check a single selected claim (right-click menu) ───────── */
+checkBtn.addEventListener("click", () => {
+  if (running) running.abort()
+  else void checkPage()
+})
 
-async function checkSingleClaim(claimText: string) {
-  const trimmed = claimText.trim()
-  if (!trimmed) return
+/* ───────── Check one selected claim (right-click menu) ───────── */
 
-  showTab("check")
-  setStatus("checking selection...", true)
-
-  try {
-    const response = await chrome.runtime.sendMessage({ type: "CHECK_CLAIM_TEXT", claim: trimmed })
-    if (response?.error) {
-      setStatus("error")
-      console.error("[Clarity] selection check error:", response.error)
-      return
-    }
-
-    const claims: ClaimCheck[] = response.claims ?? []
-    setStatus(claims.length > 0 ? "1 claim checked" : "not checkable")
-    for (const c of claims) prependClaim(c)
-
-    if (claims.length > 0) {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-      const entries: HistoryEntry[] = claims.map((c) => ({
-        claim: c.claim,
-        verdict: c.verdict,
-        confidence: c.confidence,
-        explanation: c.explanation,
-        checkedAt: c.checkedAt,
-        url: tab?.url ?? "",
-      }))
-      const merged = mergeHistory(await getHistory(), entries, MAX_HISTORY)
-      await chrome.storage.local.set({ [HISTORY_KEY]: merged })
-    }
-  } catch (err) {
-    setStatus("error")
-    console.error("[Clarity] selection check failed:", err)
+async function checkSelection({ text, url }: PendingSelection) {
+  const claim = text.replace(/\s+/g, " ").trim().slice(0, MAX_CLAIM_LENGTH)
+  running?.abort()
+  showTab("Check")
+  if (claim.length < MIN_CLAIM_LENGTH) {
+    setStatus("can't check")
+    showMessage("That selection is too short to check. Select a full sentence.")
+    return
   }
+  emptyState.hidden = true
+  const card = pendingCard(claim)
+  resultsEl.prepend(card)
+  await runCheck([claim], [card], url)
 }
 
 /** A right-click "Check this claim" hands off the selection two ways: a
  * live runtime message (for an already-open panel) and a short-lived
  * storage entry (for a panel that was just opened and is only now loading).
- * Both paths funnel through here rather than each calling checkSingleClaim
- * directly — if the panel's own (re)load happens to race with the live
- * message (both landing on the same freshly-loaded listener), storage is
- * the single source of truth: whichever call reads-then-removes the
- * pending entry first wins, and the other finds it already gone. The
- * synchronous in-flight guard closes the remaining race within this one
- * document, where both calls run on the same single JS thread: without
- * it, two concurrent calls could both read the entry before either
- * removes it, and both would proceed to check the same claim twice.
+ * Both paths funnel through here: storage is the single source of truth, so
+ * whichever call reads-then-removes the pending entry first wins, and the
+ * other finds it already gone. The synchronous in-flight guard closes the
+ * remaining race within this one document, where two concurrent calls could
+ * otherwise both read the entry before either removes it.
  */
-let handlingPendingSelection = false
+let takingSelection = false
 
-async function checkPendingSelection() {
-  if (handlingPendingSelection) return
-  handlingPendingSelection = true
+async function takePendingSelection(): Promise<PendingSelection | undefined> {
+  if (takingSelection) return
+  takingSelection = true
   try {
     const result = await chrome.storage.local.get(PENDING_SELECTION_KEY)
     const pending = result[PENDING_SELECTION_KEY] as PendingSelection | undefined
-    if (!pending || Date.now() - pending.ts > PENDING_SELECTION_MAX_AGE_MS) return
+    if (!pending) return
     await chrome.storage.local.remove(PENDING_SELECTION_KEY)
-    await checkSingleClaim(pending.text)
+    return Date.now() - pending.ts <= PENDING_SELECTION_MAX_AGE_MS ? pending : undefined
   } catch {
-    // No stored selection, or storage unavailable — nothing to do.
+    return undefined
   } finally {
-    handlingPendingSelection = false
+    takingSelection = false
   }
 }
 
-chrome.runtime.onMessage.addListener((message: { type: string }) => {
-  if (message.type === "CHECK_SELECTION") {
-    void checkPendingSelection()
+async function checkPendingSelection() {
+  const pending = await takePendingSelection()
+  if (pending) await checkSelection(pending)
+}
+
+/* ───────── Messages from the worker ───────── */
+
+chrome.runtime.onMessage.addListener((message: { type: string; tabId?: number }) => {
+  if (message.type === "CHECK_SELECTION") void checkPendingSelection()
+  // The reader pressed Check, was asked to click the icon, and now has.
+  if (message.type === "TAB_ACCESS_GRANTED" && message.tabId === awaitingAccessTo && message.tabId !== undefined) {
+    void chrome.tabs.get(message.tabId).then(checkPage)
   }
 })
 
-/* ───────── Events ───────── */
-
-checkBtn.addEventListener("click", checkPage)
+void refreshReadiness()
 void checkPendingSelection()

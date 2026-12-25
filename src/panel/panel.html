@@ -9,6 +9,7 @@
       --bg: #1a1a2e;
       --card: #16213e;
       --accent: #0f3460;
+      --link: #7ab8ff;
       --text: #e0e0e0;
       --text-muted: #8892b0;
       --border: #233554;
@@ -20,6 +21,9 @@
     }
 
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    a { color: var(--link); }
+    :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
     body {
       background: var(--bg);
@@ -58,19 +62,12 @@
       color: var(--text);
     }
 
-    .tab-btn.tab-active {
+    .tab-btn[aria-selected="true"] {
       color: var(--green);
       border-bottom-color: var(--green);
     }
 
-    .tab-content {
-      display: none;
-      padding: 12px;
-    }
-
-    .tab-content.tab-visible {
-      display: block;
-    }
+    .tab-content { padding: 12px; }
 
     /* ── Header ── */
 
@@ -129,16 +126,39 @@
       border-radius: 2px;
       margin: 8px 0;
       overflow: hidden;
-      display: none;
     }
 
     #progressBar {
       height: 100%;
       width: 0%;
-      background: var(--accent);
+      background: var(--link);
       transition: width 0.3s ease;
       border-radius: 2px;
     }
+
+    /* ── Notices ── */
+
+    .notice {
+      font-size: 12px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--amber);
+      background: rgba(251,191,36,0.08);
+    }
+
+    .notice.blocked { border-color: var(--red); background: rgba(248,113,113,0.08); }
+
+    .source-page {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #results { margin-top: 12px; }
 
     /* ── Claim cards ── */
 
@@ -149,6 +169,8 @@
       padding: 12px;
       margin-bottom: 12px;
     }
+
+    .claim-card.pending { opacity: 0.65; }
 
     .claim-quote {
       font-size: 13px;
@@ -179,46 +201,64 @@
     .verdict-supported { color: var(--green); background: rgba(74,222,128,0.1); }
     .verdict-contradicted { color: var(--red); background: rgba(248,113,113,0.1); }
     .verdict-misleading { color: var(--amber); background: rgba(251,191,36,0.1); }
-    .verdict-unverified { color: var(--gray); background: rgba(156,163,175,0.1); }
+    .verdict-unverified, .verdict-not_checkable { color: var(--gray); background: rgba(156,163,175,0.1); }
+    .verdict-failed { color: var(--text); background: transparent; border: 1px dashed var(--gray); }
 
-    .confidence-bar {
-      height: 4px;
-      border-radius: 2px;
-      background: var(--border);
-      margin: 6px 0;
-      overflow: hidden;
+    .confidence {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-left: auto;
     }
 
-    .confidence-fill {
-      height: 100%;
-      border-radius: 2px;
-      transition: width 0.3s ease;
-    }
+    .review-flag { font-size: 11px; color: var(--amber); margin-top: 6px; }
 
     .explanation {
-      font-size: 12px;
-      color: var(--text-muted);
+      font-size: 13px;
       margin-bottom: 8px;
     }
 
-    .citations { font-size: 11px; }
+    .citations { font-size: 12px; list-style: none; }
 
     .citation {
-      padding: 4px 0;
-      border-top: 1px solid rgba(255,255,255,0.04);
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
     }
 
-    .citation a {
-      color: #60a5fa;
-      text-decoration: none;
+    .citation-head { display: flex; gap: 6px; align-items: baseline; }
+
+    .relation {
+      flex: none;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gray);
     }
 
+    .relation-supports { color: var(--green); }
+    .relation-contradicts { color: var(--red); }
+
+    .citation a { text-decoration: none; }
     .citation a:hover { text-decoration: underline; }
 
-    .citation-meta {
-      color: var(--text-muted);
-      font-size: 10px;
+    .citation-meta { color: var(--text-muted); font-size: 11px; }
+
+    .passage summary {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      overflow: hidden;
+      cursor: pointer;
+      margin-top: 4px;
+      padding-left: 8px;
+      border-left: 2px solid var(--border);
+      white-space: pre-line;
+      word-break: break-word;
     }
+
+    .passage[open] summary { -webkit-line-clamp: unset; }
+
+    .more-sources > summary { font-size: 12px; color: var(--link); cursor: pointer; padding: 6px 0; }
+
+    .report-link { font-size: 11px; color: var(--text-muted); }
 
     /* ── Empty state ── */
 
@@ -238,28 +278,20 @@
       border-radius: 6px;
       padding: 10px;
       margin-bottom: 8px;
-      cursor: pointer;
-      transition: border-color 0.15s;
     }
 
-    .history-card:hover { border-color: var(--accent); }
+    .history-card > summary { cursor: pointer; list-style: none; }
+    .history-card[open] > summary { margin-bottom: 8px; }
 
     .history-claim {
+      display: block;
       font-size: 12px;
       margin-bottom: 4px;
       word-break: break-word;
     }
 
-    .history-meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .history-date {
-      font-size: 10px;
-      color: var(--text-muted);
-    }
+    .history-meta { display: flex; align-items: center; gap: 8px; }
+    .history-date { font-size: 11px; color: var(--text-muted); }
 
     /* ── Settings ── */
 
@@ -286,15 +318,14 @@
 
     .settings-actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       margin-top: 16px;
     }
 
-    .settings-status {
-      font-size: 11px;
-      color: var(--green);
-      margin-top: 8px;
-    }
+    .settings-status { display: block; font-size: 12px; color: var(--green); margin-top: 8px; }
+    .settings-status.limited { color: var(--amber); }
+    .settings-status.blocked { color: var(--red); }
 
     .settings-footer {
       font-size: 11px;
@@ -304,69 +335,48 @@
       border-top: 1px solid var(--border);
     }
 
-    .loading {
-      text-align: center;
-      padding: 24px;
-      color: var(--text-muted);
-    }
-
-    .spinner {
-      width: 20px;
-      height: 20px;
-      border: 2px solid var(--border);
-      border-top-color: var(--accent);
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      margin: 0 auto 8px;
-    }
-
-    @keyframes spin { to { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
 
-  <!-- Tab bar -->
-  <div class="tab-bar">
-    <button class="tab-btn tab-active" id="tabCheck">Check</button>
-    <button class="tab-btn" id="tabHistory">History</button>
-    <button class="tab-btn" id="tabSettings">Settings</button>
+  <div class="tab-bar" role="tablist">
+    <button class="tab-btn" id="tabCheck" role="tab" aria-selected="true" aria-controls="panelCheck">Check</button>
+    <button class="tab-btn" id="tabHistory" role="tab" aria-selected="false" aria-controls="panelHistory" tabindex="-1">History</button>
+    <button class="tab-btn" id="tabSettings" role="tab" aria-selected="false" aria-controls="panelSettings" tabindex="-1">Settings</button>
   </div>
 
-  <!-- Check tab -->
-  <div class="tab-content tab-visible" id="panelCheck">
+  <main class="tab-content" id="panelCheck" role="tabpanel" aria-labelledby="tabCheck">
     <div class="header">
       <h1>Clarity</h1>
-      <span class="status-badge" id="statusBadge">idle</span>
+      <span class="status-badge" id="statusBadge" role="status">idle</span>
     </div>
 
+    <div class="notice" id="readinessNotice" role="status" hidden></div>
     <button class="btn" id="checkBtn">Check claims on this page</button>
-    <div id="progressContainer"><div id="progressBar"></div></div>
+    <div id="progressContainer" hidden><div id="progressBar"></div></div>
+    <p class="source-page" id="sourcePage" hidden></p>
 
-    <div id="results" style="margin-top: 12px;">
+    <div id="results">
       <div class="empty-state" id="emptyState">
-        <p>Click "Check claims" to scan this page for factual claims and retrieve evidence.</p>
-        <p style="font-size: 12px;">Every verdict is backed by cited sources. No citations = Unverified.</p>
+        <p>Press the button to find the factual claims on this page and look for evidence.</p>
+        <p>Every verdict cites its sources. Without one, the answer is Unverified.</p>
       </div>
     </div>
 
     <div class="settings-footer">
-      <p>Clarity v0.1.0 &mdash; Evidence for what you read.</p>
+      <p>Clarity v0.2.0 &mdash; Evidence for what you read.</p>
     </div>
-  </div>
+  </main>
 
-  <!-- History tab -->
-  <div class="tab-content" id="panelHistory">
+  <main class="tab-content" id="panelHistory" role="tabpanel" aria-labelledby="tabHistory" hidden>
     <div class="header">
       <h1>History</h1>
       <button class="btn btn-sm" id="clearHistoryBtn">Clear</button>
     </div>
-    <div id="historyList">
-      <p style="color:var(--text-muted);text-align:center;padding:16px;">No checks yet.</p>
-    </div>
-  </div>
+    <div id="historyList"></div>
+  </main>
 
-  <!-- Settings tab -->
-  <div class="tab-content" id="panelSettings">
+  <main class="tab-content" id="panelSettings" role="tabpanel" aria-labelledby="tabSettings" hidden>
     <div class="header">
       <h1>Settings</h1>
     </div>
@@ -378,7 +388,7 @@
 
     <div class="settings-group">
       <label for="settingsBackendToken">Backend token (optional)</label>
-      <input type="password" id="settingsBackendToken" placeholder="Bearer token if configured" />
+      <input type="password" id="settingsBackendToken" placeholder="Only if the backend sets CLARITY_API_TOKEN" />
     </div>
 
     <div class="settings-group">
@@ -388,17 +398,17 @@
 
     <div class="settings-actions">
       <button class="btn btn-sm" id="saveSettingsBtn">Save</button>
-      <button class="btn btn-sm" id="resetSettingsBtn" style="background:transparent;">Reset defaults</button>
       <button class="btn btn-sm" id="testConnectionBtn">Test connection</button>
-      <span class="settings-status" id="testConnectionStatus"></span>
+      <button class="btn btn-sm" id="resetSettingsBtn">Reset defaults</button>
     </div>
-    <span class="settings-status" id="settingsStatus"></span>
+    <span class="settings-status" id="settingsStatus" role="status"></span>
+    <span class="settings-status" id="testConnectionStatus" role="status"></span>
 
     <div class="settings-footer">
-      <p>Clarity v0.1.0 &mdash; Built by <a href="https://boanntech.com" style="color:var(--accent);">BoannTech</a>, Dundalk, Ireland.</p>
-      <p style="margin-top:4px;">Feedback: <a href="mailto:clarity@boanntech.com" style="color:var(--accent);">clarity@boanntech.com</a></p>
+      <p>Clarity v0.2.0 &mdash; Built by <a href="https://boanntech.com" target="_blank">BoannTech</a>, Dundalk, Ireland.</p>
+      <p>Feedback: <a href="mailto:clarity@boanntech.com">clarity@boanntech.com</a></p>
     </div>
-  </div>
+  </main>
 
   <script type="module" src="panel.js"></script>
 </body>

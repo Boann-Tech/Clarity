@@ -1,6 +1,6 @@
 {
   "name": "clarity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Evidence for what you read. A Chrome extension that checks factual claims against authoritative sources — so you can spot misinformation and make up your own mind.",
   "private": true,
   "type": "module",

@@ -4,6 +4,7 @@ import {
   applyBatchOutcome,
   assessPageUrl,
   chunkClaims,
+  describeReadiness,
   fetchBatchAssessments,
   isHostMatch,
   mapBackendCitations,
@@ -159,7 +160,8 @@ describe("applyBatchOutcome", () => {
     expect(results).toHaveLength(2)
     for (const result of results) {
       expect(result.verdict).toBe("unverified")
-      expect(result.explanation).toBe("The Clarity backend rejected the request (HTTP 429). Check the backend URL/token in Settings.")
+      expect(result.explanation).toBe("Too many checks in a short time. Wait a minute, then try again.")
+      expect(result.failed).toBe(true)
       expect(result.needsHumanReview).toBe(true)
     }
   })
@@ -192,5 +194,37 @@ describe("mapBackendCitations", () => {
     expect(mapped.map((c) => c.title)).toEqual(["A", "D"])
     expect(mapped[0].sourceTier).toBe("fact_check")
     expect(mapped[1].sourceTier).toBe("secondary_news")
+  })
+})
+
+describe("mapBackendCitations relation", () => {
+  it("carries which way a source points and distrusts unknown values", () => {
+    const [a, b, c] = mapBackendCitations([
+      { url: "https://a.example", relation: "contradicts" },
+      { url: "https://b.example", relation: "proves" },
+      { url: "https://c.example" },
+    ])
+    expect([a.relation, b.relation, c.relation]).toEqual(["contradicts", "context", "context"])
+  })
+})
+
+describe("describeReadiness", () => {
+  const healthy = { status: "ok", llm_enabled: true, broad_search: true, token_accepted: true }
+
+  it("is ready only when verdicts are possible", () => {
+    expect(describeReadiness(healthy).level).toBe("ready")
+    expect(describeReadiness({ ...healthy, broad_search: false }).level).toBe("limited")
+    expect(describeReadiness({ ...healthy, llm_enabled: false }).level).toBe("blocked")
+    expect(describeReadiness({ ...healthy, token_accepted: false }).level).toBe("blocked")
+    expect(describeReadiness(null).level).toBe("blocked")
+  })
+
+  it("passes on why the model is off", () => {
+    const { message } = describeReadiness({ ...healthy, llm_enabled: false, llm_reason: "CLARITY_LLM_MODEL is required" })
+    expect(message).toContain("CLARITY_LLM_MODEL is required")
+  })
+
+  it("does not warn about fields an older backend never sent", () => {
+    expect(describeReadiness({ status: "ok", llm_enabled: true }).level).toBe("ready")
   })
 })

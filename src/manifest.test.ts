@@ -27,4 +27,10 @@ describe("extension manifest", () => {
     expect(source).not.toMatch(/^\s*import\s/m)
     expect(source).not.toMatch(/^\s*export\s/m)
   })
+
+  it("does not wait for a page to finish loading before reading it", () => {
+    // Regression: one slow advert left the panel on "reading page…" for good.
+    const source = readFileSync(new URL("./panel/panel.ts", import.meta.url), "utf8")
+    expect(source.match(/executeScript\(\{[^)]*injectImmediately: true/g)).toHaveLength(source.match(/executeScript\(/g)!.length)
+  })
 })
