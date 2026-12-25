@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clarity — Evidence for what you read.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minimum_chrome_version": "116",
   "description": "Checks factual claims in articles and YouTube captions against authoritative sources. Fights misinformation by showing evidence, not telling you what to believe.",
   "permissions": [

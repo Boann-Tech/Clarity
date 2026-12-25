@@ -20,6 +20,7 @@ describe("backend assessment mapping", () => {
         publishedDate: "2024-12-31",
         snippet: "CPI-U increased 2.9%.",
         sourceTier: "primary",
+        relation: "contradicts",
       }],
     })
 

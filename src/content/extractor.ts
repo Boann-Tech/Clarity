@@ -2,11 +2,13 @@
  * Content Script — page text extractor for the Clarity extension.
  *
  * Supports: articles, YouTube captions, Twitter/X, Reddit, Facebook web.
- * Runs on every page. When the side panel asks for text, this script
- * collects visible text and sends it as a PagePayload.
+ * Injected only when the reader asks for a check. Collects the visible text
+ * and sends it to the side panel as a PagePayload.
  */
 
-const MAX_PAGE_TEXT = 20000
+// Claims are picked out in the browser and only those are sent, so this only
+// guards against pathological pages. Long articles must not lose their end.
+const MAX_PAGE_TEXT = 200_000
 
 // Kept local (not imported) because this file is injected as a classic content
 // script; any import/export makes tsc emit an ES module, which executeScript
@@ -122,29 +124,42 @@ function extractFacebookText(): string {
 
 /* ───────── Generic article text extraction ───────── */
 
+const TEXT_BLOCKS = "p, li, blockquote, h1, h2, h3, h4, td, dd"
+const NOT_ARTICLE_TEXT =
+  'nav, aside, footer, figure, button, [role="navigation"], [role="complementary"], [aria-hidden="true"]'
+
+/** Text of the paragraphs in `root`, one per line, without menus, captions or related links. */
+function blockText(root: Element): string {
+  return Array.from(root.querySelectorAll(TEXT_BLOCKS))
+    // Take the outermost block only, so "li > p" is not read twice.
+    .filter((el) => !el.closest(NOT_ARTICLE_TEXT) && !el.parentElement?.closest(TEXT_BLOCKS))
+    .map(elementText)
+    .filter(Boolean)
+    .join("\n")
+}
+
+const MIN_ARTICLE_CHARS = 200
+
 function extractArticleText(): string {
   const selectors = [
+    '[itemprop="articleBody"]',
+    ".article-body",
+    ".entry-content",
+    ".post-content",
     "article",
     '[role="article"]',
-    ".post-content",
-    ".entry-content",
-    ".article-body",
-    '[itemprop="articleBody"]',
     "main",
   ]
 
   for (const sel of selectors) {
-    const text = elementText(document.querySelector(sel))
-    if (text.length > 100) return text
+    // A page can hold several <article>s, such as teasers. Read the longest.
+    const longest = Array.from(document.querySelectorAll(sel), blockText)
+      .reduce((best, text) => (text.length > best.length ? text : best), "")
+    if (longest.length >= MIN_ARTICLE_CHARS) return longest
   }
 
-  const body = document.body
-  if (body) {
-    const text = body.innerText?.trim() ?? ""
-    return text.slice(0, 10000)
-  }
-
-  return ""
+  const blocks = blockText(document.body)
+  return blocks.length >= MIN_ARTICLE_CHARS ? blocks : elementText(document.body)
 }
 
 /* ───────── YouTube caption extraction ───────── */
@@ -198,138 +213,97 @@ function collectPagePayload(): PagePayload {
 
 /* ───────── Highlight checked claims on the page ───────── */
 
-const HIGHLIGHT_CLASS = "clarity-hl"
 const HIGHLIGHT_STYLE_ID = "clarity-hl-style"
+const HIGHLIGHT_COLOURS: Record<string, string> = {
+  supported: "rgba(34,197,94,0.30)",
+  contradicted: "rgba(239,68,68,0.30)",
+  misleading: "rgba(245,158,11,0.32)",
+  unverified: "rgba(148,163,184,0.32)",
+}
+const highlightName = (verdict: string) => `clarity-${verdict}`
 
 function ensureHighlightStyles(): void {
   if (document.getElementById(HIGHLIGHT_STYLE_ID)) return
   const style = document.createElement("style")
   style.id = HIGHLIGHT_STYLE_ID
-  style.textContent = `
-    .${HIGHLIGHT_CLASS} { border-radius: 2px; box-shadow: 0 0 0 1px rgba(0,0,0,0.06); }
-    .${HIGHLIGHT_CLASS}-supported { background: rgba(34,197,94,0.30); }
-    .${HIGHLIGHT_CLASS}-contradicted { background: rgba(239,68,68,0.30); }
-    .${HIGHLIGHT_CLASS}-misleading { background: rgba(245,158,11,0.32); }
-    .${HIGHLIGHT_CLASS}-unverified { background: rgba(148,163,184,0.32); }
-    .${HIGHLIGHT_CLASS}-not_checkable { background: rgba(148,163,184,0.18); }
-  `
+  style.textContent = Object.entries(HIGHLIGHT_COLOURS)
+    .map(([verdict, colour]) => `::highlight(${highlightName(verdict)}) { background-color: ${colour}; }`)
+    .join("\n")
   document.documentElement.appendChild(style)
 }
 
-/** Remove any highlights from a previous check, merging split text nodes back. */
 function clearHighlights(): void {
-  document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).forEach((el) => {
-    const parent = el.parentNode
-    if (!parent) return
-    parent.replaceChild(document.createTextNode(el.textContent ?? ""), el)
-    parent.normalize()
-  })
+  for (const verdict of Object.keys(HIGHLIGHT_COLOURS)) CSS.highlights.delete(highlightName(verdict))
 }
 
-function normalizeForMatch(s: string): string {
-  return s.replace(/\s+/g, " ").trim().toLowerCase()
+// Kept local for the same reason as isHostMatch. Keep in sync with claims.ts,
+// which leaves these markers out of the claims looked for here.
+const REFERENCE_MARKER = /\s?\[\d{1,3}\]/g
+
+/**
+ * The page's text with whitespace collapsed and reference markers left out, and
+ * where each character came from.
+ */
+function indexPageText(): { text: string; at: Array<{ node: Text; offset: number }> } {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement?.closest("script, style, noscript, textarea")
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
+  })
+  let text = ""
+  const at: Array<{ node: Text; offset: number }> = []
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const raw = node.data
+    for (let offset = 0; offset < raw.length; offset++) {
+      const isSpace = /\s/.test(raw[offset])
+      if (isSpace && (text === "" || text.endsWith(" "))) continue
+      text += isSpace ? " " : raw[offset]
+      at.push({ node, offset })
+    }
+  }
+  // Working backwards keeps the earlier positions valid.
+  for (const marker of [...text.matchAll(REFERENCE_MARKER)].reverse()) {
+    at.splice(marker.index, marker[0].length)
+  }
+  return { text: text.replace(REFERENCE_MARKER, ""), at }
 }
 
 /**
- * Wrap the first occurrence of `claimText` found inside a single text node
- * in a highlight span. Deliberately single-node only (never spans multiple
- * DOM nodes/elements) — Range.surroundContents throws when a range doesn't
- * cleanly contain whole non-text nodes, which a naive multi-node wrap would
- * hit constantly on real article markup (inline links, bold/italic spans).
- * A claim split across such inline markup is simply left unhighlighted;
- * this is a "best effort" visual aid, not a guarantee.
- */
-function highlightClaimInNode(textNode: Text, claimText: string, verdict: string): boolean {
-  const raw = textNode.nodeValue ?? ""
-  const target = normalizeForMatch(claimText)
-  if (!target) return false
-  const normRaw = normalizeForMatch(raw)
-  const matchIndex = normRaw.indexOf(target)
-  if (matchIndex === -1) return false
-
-  // Map an index into the whitespace-collapsed normRaw string back to the
-  // corresponding index in the original (uncollapsed) raw string.
-  const rawIndexAt = (normIndex: number): number => {
-    let n = 0
-    let inRun = false
-    for (let r = 0; r < raw.length; r++) {
-      const isSpace = /\s/.test(raw[r])
-      if (isSpace) {
-        if (!inRun) {
-          if (n === normIndex) return r
-          n++
-          inRun = true
-        }
-      } else {
-        if (n === normIndex) return r
-        n++
-        inRun = false
-      }
-    }
-    return raw.length
-  }
-
-  const start = rawIndexAt(matchIndex)
-  const end = rawIndexAt(matchIndex + target.length)
-  if (end <= start) return false
-
-  const range = document.createRange()
-  range.setStart(textNode, start)
-  range.setEnd(textNode, end)
-
-  const span = document.createElement("span")
-  span.className = `${HIGHLIGHT_CLASS} ${HIGHLIGHT_CLASS}-${verdict}`
-  span.title = `Clarity checked this claim: ${verdict.replace(/_/g, " ")}`
-  try {
-    range.surroundContents(span)
-  } catch {
-    return false
-  }
-  return true
-}
-
-function collectTextNodes(root: Node): Text[] {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const tag = node.parentElement?.tagName
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEXTAREA") {
-        return NodeFilter.FILTER_REJECT
-      }
-      if (!node.nodeValue || node.nodeValue.trim().length < 20) return NodeFilter.FILTER_REJECT
-      return NodeFilter.FILTER_ACCEPT
-    },
-  })
-  const nodes: Text[] = []
-  let node: Node | null
-  while ((node = walker.nextNode())) nodes.push(node as Text)
-  return nodes
-}
-
-/** Highlight each checked claim's text where it's found on the page. Best
- * effort: claims not found verbatim (rare rewording, or split across inline
- * markup) are silently skipped. Returns how many were highlighted.
+ * Mark each checked claim where it appears on the page, and return how many
+ * were found. Uses the CSS Custom Highlight API: it paints ranges without
+ * touching the page's DOM, so it can cross links and bold text and cannot
+ * break the page's own scripts.
  */
 function highlightClaimsOnPage(claims: Array<{ text: string; verdict: string }>): number {
   clearHighlights()
   if (claims.length === 0) return 0
   ensureHighlightStyles()
 
+  const { text, at } = indexPageText()
   let highlighted = 0
-  for (const { text, verdict } of claims) {
-    const textNodes = collectTextNodes(document.body)
-    for (const node of textNodes) {
-      if (highlightClaimInNode(node, text, verdict)) {
-        highlighted++
-        break
-      }
-    }
+  for (const claim of claims) {
+    if (!(claim.verdict in HIGHLIGHT_COLOURS)) continue
+    const wanted = claim.text.replace(/\s+/g, " ").trim()
+    const start = wanted ? text.indexOf(wanted) : -1
+    if (start === -1) continue
+    const first = at[start]
+    const last = at[start + wanted.length - 1]
+    const range = document.createRange()
+    range.setStart(first.node, first.offset)
+    range.setEnd(last.node, last.offset + 1)
+    const name = highlightName(claim.verdict)
+    const highlight = CSS.highlights.get(name) ?? new Highlight()
+    highlight.add(range)
+    CSS.highlights.set(name, highlight)
+    highlighted++
   }
   return highlighted
 }
 
 /* ───────── Listen for requests from background ───────── */
 
-// getPagePayloadForTab (worker.ts) re-injects this script via
+// readPage (panel.ts) re-injects this script via
 // chrome.scripting.executeScript whenever a plain sendMessage to an
 // already-injected instance fails — e.g. a stale instance left over from
 // before the extension itself was reloaded. Re-running this file would

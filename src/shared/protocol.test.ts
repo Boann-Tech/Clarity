@@ -1,46 +1,4 @@
-import {
-  assessmentFromResponse,
-  extractCandidates,
-  selectCheckableClaims,
-} from "./protocol"
-
-describe("selectCheckableClaims", () => {
-  it("keeps concrete factual claims and excludes opinions", () => {
-    const claims = selectCheckableClaims([
-      "Unemployment fell to 4.1% in April 2026.",
-      "This policy is terrible.",
-      "The government passed the Clean Air Act in 2025.",
-    ])
-
-    expect(claims).toEqual([
-      "Unemployment fell to 4.1% in April 2026.",
-      "The government passed the Clean Air Act in 2025.",
-    ])
-  })
-
-  it("deduplicates and limits claims without changing their order", () => {
-    expect(
-      selectCheckableClaims([
-        "Inflation was 3% in 2024.",
-        "Inflation was 3% in 2024.",
-        "Exports rose by 7% in 2025.",
-      ], 1),
-    ).toEqual(["Inflation was 3% in 2024."])
-  })
-})
-
-describe("extractCandidates", () => {
-  it("extracts sentence candidates from a page payload", () => {
-    expect(
-      extractCandidates({
-        title: "Economic update",
-        text: "Inflation fell to 2.3% in May 2026. This is a welcome change.",
-        url: "https://news.example/article",
-        kind: "article",
-      }),
-    ).toEqual(["Inflation fell to 2.3% in May 2026."])
-  })
-})
+import { assessmentFromResponse } from "./protocol"
 
 describe("assessmentFromResponse", () => {
   const validCitation = {
@@ -50,6 +8,7 @@ describe("assessmentFromResponse", () => {
     publishedDate: "2026-06-18",
     snippet: "The annual consumer price inflation rate was 2.3% in May 2026.",
     sourceTier: "primary" as const,
+    relation: "supports" as const,
   }
 
   it("downgrades a verdict without a fetched citation to Unverified", () => {
@@ -163,5 +122,19 @@ describe("assessmentFromResponse", () => {
 
     expect(assessment.verdict).toBe("unverified")
     expect(assessment.explanation).toBe("Verdict type is not recognised without evidence backing.")
+  })
+
+  it("keeps the backend's reason for a claim that can't be checked", () => {
+    const assessment = assessmentFromResponse({
+      claim: "This is the best budget in years.",
+      verdict: "not_checkable",
+      confidence: 0,
+      explanation: "Calling a budget the best is a value judgement.",
+      citations: [],
+      checkedAt: "2026-06-20T10:00:00Z",
+    })
+
+    expect(assessment.explanation).toBe("Calling a budget the best is a value judgement.")
+    expect(assessment.needsHumanReview).toBe(false)
   })
 })

@@ -27,6 +27,9 @@ export type ClaimDomain =
   | "quote_attribution"
   | "other"
 
+/** What a source's passage says about the claim. */
+export type Relation = "supports" | "contradicts" | "context"
+
 export interface Citation {
   title: string
   publisher: string
@@ -34,6 +37,7 @@ export interface Citation {
   publishedDate: string       // ISO date
   snippet: string
   sourceTier: "primary" | "fact_check" | "secondary_news"
+  relation: Relation
 }
 
 export interface ClaimCheck {
@@ -46,6 +50,8 @@ export interface ClaimCheck {
   citations: Citation[]
   needsHumanReview: boolean
   checkedAt: string           // ISO datetime
+  /** The check did not complete, so "unverified" says nothing about the claim. */
+  failed?: boolean
 }
 
 /* ───────── Raw from LLM ───────── */
@@ -77,60 +83,6 @@ function clampConfidence(n: number): number {
 }
 
 /**
- * Strip checkable claims from a list of candidate sentences.
- * Opinion/value statements and pure predictions are excluded.
- */
-export function selectCheckableClaims(
-  candidates: string[],
-  limit = 10,
-): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-
-  for (const c of candidates) {
-    if (out.length >= limit) break
-    const trimmed = c.trim()
-    if (!trimmed) continue
-    if (seen.has(trimmed)) continue
-    seen.add(trimmed)
-
-    // Crude heuristic: skip sentences that are subjective/imperative
-    // (will be replaced by an LLM classifier in production)
-    if (/^(this|that) (policy|law|decision) (is|was) (terrible|good|bad|great)/i.test(trimmed)) {
-      continue // skip opinion
-    }
-
-    out.push(trimmed)
-  }
-
-  return out
-}
-
-/**
- * Extract sentence-level candidates from a PagePayload.
- * Splits on sentence boundaries, then strips subjective/non-factual sentences.
- */
-export function extractCandidates(payload: PagePayload): string[] {
-  // Very rough sentence splitting for the MVP stage
-  const subjectivePatterns = [
-    /^(this|that|it) (is|was) (a|an|the|not|very|quite|rather|somewhat)/i,
-    /^(this|that|it) (means|shows|suggests|demonstrates|indicates|seems|appears|feels|looks)/i,
-    /^(i|we|you) (think|believe|feel|hope|wish|know|agree|disagree)/i,
-    /^(what|why|how|when|where|who)\b/i,
-    /^(please|let|imagine|consider)/i,
-  ]
-
-  const sentences = payload.text
-    .replace(/\n+/g, " ")
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 20 && s.length < 400)
-    .filter((s) => !subjectivePatterns.some((re) => re.test(s)))
-
-  return sentences
-}
-
-/**
  * Validate and sanitise a raw LLM response into a domain-safe ClaimCheck.
  *
  * Safety rules:
@@ -151,7 +103,7 @@ export function assessmentFromResponse(raw: RawClaimResponse): ClaimCheck {
 
   if (raw.verdict === "not_checkable") {
     verdict = "not_checkable"
-    explanation = "Not a checkable factual claim."
+    explanation = raw.explanation || "This is an opinion, prediction or value statement, not a factual claim."
   } else if (raw.verdict === "unverified") {
     // A legitimate backend verdict (e.g. only secondary-news sources, or no
     // sources at all) - not a garbage/unrecognised string. Keep the backend's
@@ -184,7 +136,7 @@ export function assessmentFromResponse(raw: RawClaimResponse): ClaimCheck {
     confidence: effectiveConfidence,
     explanation,
     citations,
-    needsHumanReview: effectiveConfidence < 0.5 || verdict === "unverified",
+    needsHumanReview: verdict !== "not_checkable" && effectiveConfidence < 0.5,
     checkedAt: raw.checkedAt || new Date().toISOString(),
   }
 }
@@ -249,17 +201,47 @@ export function mapTier(tier: string): Citation["sourceTier"] {
   return "secondary_news"
 }
 
-export async function testBackendConnection(url: string, token: string): Promise<boolean> {
+/* ───────── Backend readiness ───────── */
+
+export interface Readiness {
+  /** ready: verdicts possible. limited: some checks will find little. blocked: no verdict is possible. */
+  level: "ready" | "limited" | "blocked"
+  message: string
+}
+
+/**
+ * Say in plain words whether checks can succeed. A backend with no model or a
+ * wrong token still answers, so "it responded" is not the same as "it works".
+ * Fields an older backend does not send are not held against it.
+ */
+export function describeReadiness(health: Record<string, unknown> | null): Readiness {
+  if (!health || health.status !== "ok") {
+    return { level: "blocked", message: "Can't reach the Clarity backend. Check that it is running and that the address in Settings is right." }
+  }
+  if (health.token_accepted === false) {
+    return { level: "blocked", message: "The backend rejected the token. Paste its CLARITY_API_TOKEN value into Settings." }
+  }
+  if (health.llm_enabled === false) {
+    const reason = typeof health.llm_reason === "string" ? ` (${health.llm_reason})` : ""
+    return { level: "blocked", message: `The backend has no AI model set up${reason}. Clarity can find sources but can't give a verdict.` }
+  }
+  if (health.broad_search === false) {
+    return { level: "limited", message: "Connected, but the backend has no web search set up. Only a few official sources and news feeds are searched, so many claims will be Unverified." }
+  }
+  return { level: "ready", message: "Connected and ready." }
+}
+
+export async function checkReadiness(url: string, token: string, fetchFn: typeof fetch = fetch): Promise<Readiness> {
   try {
     const headers: Record<string, string> = {}
     if (token) headers.Authorization = `Bearer ${token}`
-    const response = await fetch(`${normalizeBackendUrl(url)}/api/health`, {
+    const response = await fetchFn(`${normalizeBackendUrl(url)}/api/health`, {
       headers,
       signal: AbortSignal.timeout(5000),
     })
-    return response.ok
+    return describeReadiness(response.ok ? await response.json() : null)
   } catch {
-    return false
+    return describeReadiness(null)
   }
 }
 
@@ -279,6 +261,8 @@ export function chunkClaims(claims: string[], size = 10): string[][] {
   return chunks
 }
 
+const TIMED_OUT = "timed out"
+
 export interface BatchCheckResponse {
   results: Array<{
     claim?: string
@@ -293,13 +277,15 @@ export interface BatchCheckResponse {
  *
  * Does not enforce the backend's 10-claim cap; callers must chunk with
  * `chunkClaims` first. Returns the batch results in input order, an
- * `{ error }` marker for a non-ok HTTP response, or null when the backend
- * could not be reached. A single 120 s budget covers the whole chunk.
+ * `{ error }` marker for a non-ok HTTP response or a timeout, or null when the
+ * backend could not be reached. A single 120 s budget covers the whole chunk.
+ * Aborting `signal` rejects, because a cancelled check has no outcome.
  */
 export async function fetchBatchAssessments(
   claims: string[],
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<BatchCheckResponse | { error: string } | null> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   if (settings.backendToken) headers.Authorization = `Bearer ${settings.backendToken}`
@@ -308,11 +294,13 @@ export async function fetchBatchAssessments(
       method: "POST",
       headers,
       body: JSON.stringify({ claims }),
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.any([AbortSignal.timeout(120000), ...(signal ? [signal] : [])]),
     })
     if (!response.ok) return { error: `HTTP ${response.status}` }
     return await response.json() as BatchCheckResponse
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err
+    if (err instanceof DOMException && err.name === "TimeoutError") return { error: TIMED_OUT }
     return null
   }
 }
@@ -327,13 +315,19 @@ export function mapBackendCitations(backendCitations: Array<Record<string, unkno
       publishedDate: String(c.published_date ?? c.publishedDate ?? ""),
       snippet: String(c.snippet ?? "").slice(0, 800),
       sourceTier: mapTier(String(c.tier ?? "secondary_news")),
+      relation: c.relation === "supports" || c.relation === "contradicts" ? c.relation : "context",
     }))
 }
 
 export const OFFLINE_EXPLANATION =
   "Offline — the Clarity backend could not be reached. Check your connection or backend URL in Settings."
 
+/** What went wrong and what to do about it, for each way a request can fail. */
 export function BACKEND_REJECTED_EXPLANATION(error: string): string {
+  if (error === TIMED_OUT) return "This check took too long and was stopped. Try again, or check fewer claims at once."
+  if (error === "HTTP 401") return "The backend rejected the token. Paste its CLARITY_API_TOKEN value into Settings."
+  if (error === "HTTP 429") return "Too many checks in a short time. Wait a minute, then try again."
+  if (error === "HTTP 422") return "This text can't be checked. Select one full sentence of 10 to 500 characters."
   return `The Clarity backend rejected the request (${error}). Check the backend URL/token in Settings.`
 }
 
@@ -392,5 +386,6 @@ export function applyBatchOutcome(
     citations: [],
     needsHumanReview: true,
     checkedAt: now(),
+    failed: true,
   }))
 }
