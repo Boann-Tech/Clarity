@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="gradient-primary" x1="14" y1="4" x2="114" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="32" fill="url(#gradient-primary)"/>
+  <text x="64" y="90" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="72" fill="#fff">C</text>
+</svg>

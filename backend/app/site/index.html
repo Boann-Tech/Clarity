@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clarity - evidence for what you read</title>
+  <meta name="description" content="A Chrome extension that checks the factual claims on the page you are reading and shows you the passage behind each verdict.">
+  <meta property="og:title" content="Clarity - evidence for what you read">
+  <meta property="og:description" content="Checks the factual claims on the page you are reading and shows you the passage behind each verdict.">
+  <meta name="theme-color" content="#f3f6fc">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="preload" href="assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<div class="reader">
+  <div class="article">
+    <p class="running" id="running" hidden><span id="runningText"></span> <a href="#connect">Connect your extension</a></p>
+
+    <header class="top">
+      <a class="brand" href="#main"><img src="assets/icon.svg" width="32" height="32" alt="">Clarity</a>
+      <nav aria-label="Main">
+        <a href="#how">How it works</a>
+        <a href="#verdicts">Verdicts</a>
+        <a href="#sources">Sources</a>
+        <a href="#privacy">Privacy</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <h1>Evidence for what you&nbsp;read.</h1>
+        <p class="lead">Clarity is a Chrome extension that checks the factual claims on a page and shows you the passage behind each verdict. You decide what to believe.</p>
+        <p class="actions">
+          <a class="button" href="#setup">Set up Clarity</a>
+          <a class="plain" href="https://github.com/Boann-Tech/Clarity">View the source</a>
+        </p>
+
+        <h2 class="try">Try it. Pick a sentence.</h2>
+        <ul class="claims" id="claims">
+          <li><button type="button" data-show="moon" data-verdict="contradicted" aria-pressed="true"><span>The Great Wall of China is the only structure visible from the Moon.</span></button></li>
+          <li><button type="button" data-show="wage" data-verdict="supported" aria-pressed="false"><span>The national minimum wage in Ireland rose to €13.50 an hour in January 2025.</span></button></li>
+          <li><button type="button" data-show="birds" data-verdict="contradicted" aria-pressed="false"><span>Wind turbines kill more birds than cats do.</span></button></li>
+          <li><button type="button" data-show="village" data-verdict="unverified" aria-pressed="false"><span>The village of Ballymagash has 412 residents.</span></button></li>
+          <li><button type="button" data-show="rugby" data-verdict="not_checkable" aria-pressed="false"><span>Ireland will win the next Rugby World Cup.</span></button></li>
+        </ul>
+        <p class="note">These are Clarity's own answers, saved on 26 December 2026. Passages are shortened.</p>
+      </section>
+
+      <section class="how" id="how">
+        <h2>It reads beside you, when you ask</h2>
+        <div class="step" data-panel="start">
+          <h3>Click the icon</h3>
+          <p>The panel opens next to the article. Clarity sees a page only after you click, and never reads in the background.</p>
+        </div>
+        <div class="step" data-panel="checking">
+          <h3>It picks the sentences worth checking</h3>
+          <p>Figures, dates and firm statements go first. Each is looked up in official sources, fact-checks and the wider web. In our tests that took about 10 to 25 seconds a claim.</p>
+        </div>
+        <div class="step" data-panel="wage">
+          <h3>You get the passage, not just a label</h3>
+          <p>Every verdict comes with the words that decided it and a link to where they were published. The sentence is highlighted in the article too.</p>
+        </div>
+        <p class="aside">Only care about one sentence? Select it, right-click and choose <strong>Check this claim with Clarity</strong>.</p>
+      </section>
+    </main>
+  </div>
+
+  <aside class="panel" id="panel" aria-label="Clarity's answer" aria-live="polite">
+    <div class="panel-inner" id="panelInner">
+      <p class="panel-title"><strong>Clarity</strong><span id="badge">5 claims checked</span></p>
+
+      <article class="card" data-view="moon" data-verdict="contradicted">
+        <blockquote>The Great Wall of China is the only structure visible from the Moon.</blockquote>
+        <p class="verdict"><b>Contradicted</b><span>99% confidence</span></p>
+        <p>NASA says the Great Wall is not visible from the Moon and is difficult or impossible to see even from Earth orbit without high-powered lenses.</p>
+        <div class="source">
+          <p><b>Contradicts</b> <a href="https://www.nasa.gov/image-article/great-wall/">Great Wall - NASA</a></p>
+          <p class="meta">nasa.gov · Primary source</p>
+          <q>Despite myths to the contrary, the wall isn't visible from the moon, and is difficult or impossible to see from Earth orbit without the high-powered lenses used for this photo.</q>
+        </div>
+        <div class="source">
+          <p><b>Contradicts</b> <a href="https://science.nasa.gov/image-article/apod-2015-march-13-the-great-wall-by-moonlight/">The Great Wall by Moonlight - NASA Science</a></p>
+          <p class="meta">science.nasa.gov · Primary source · 2015-03-13</p>
+          <q>But even from low Earth orbit, the large scale artifact of human civilization is very difficult to identify.</q>
+        </div>
+      </article>
+
+      <article class="card" data-view="wage" data-verdict="supported">
+        <blockquote>The national minimum wage in Ireland rose to €13.50 an hour in January 2025.</blockquote>
+        <p class="verdict"><b>Supported</b><span>99% confidence</span></p>
+        <p>The Department of Enterprise, Tourism and Employment on gov.ie states that the Government accepted an increase in Ireland's national minimum wage to €13.50 an hour, effective 1 January 2025.</p>
+        <div class="source">
+          <p><b>Supports</b> <a href="https://www.gov.ie/en/department-of-enterprise-tourism-and-employment/publications/low-pay-commission-annual-report-2024/">Low Pay Commission Annual Report 2024 - Gov.ie</a></p>
+          <p class="meta">gov.ie · Primary source · 2024-10-01</p>
+          <q>It was also decided by Government that the increase of €0.80 in the National Minimum Wage rate should take effect from 1 January 2025.</q>
+        </div>
+        <div class="source">
+          <p><b>Supports</b> <a href="https://www.rte.ie/news/business/2025/0919/1534306-proposed-national-minimum-wage-increase/">Proposed minimum wage rise 'nail in coffin' for businesses</a></p>
+          <p class="meta">rte.ie · News report · 2025-09-19</p>
+          <q>The national minimum wage rate was last changed on 1 January 2025, when it was increased from €12.70 to €13.50.</q>
+        </div>
+      </article>
+
+      <article class="card" data-view="birds" data-verdict="contradicted">
+        <blockquote>Wind turbines kill more birds than cats do.</blockquote>
+        <p class="verdict"><b>Contradicted</b><span>99% confidence</span></p>
+        <p>The U.S. Geological Survey estimates about 368,000 bird deaths annually from wind turbines, compared with millions to billions attributed to domestic cats.</p>
+        <div class="source">
+          <p><b>Contradicts</b> <a href="https://pubs.usgs.gov/publication/70125465">A comprehensive analysis of small-passerine fatalities</a></p>
+          <p class="meta">pubs.usgs.gov · Primary source</p>
+          <q>…about 368,000 fatalities for all bird species are caused annually by collisions with wind turbines.</q>
+        </div>
+        <div class="source">
+          <p><b>Contradicts</b> <a href="https://www.factcheck.org/2024/06/wind-energys-key-environmental-advantage-low-emissions/">Wind Energy's Key Environmental Advantage? Low Emissions</a></p>
+          <p class="meta">factcheck.org · Fact checker · 2024-06-24</p>
+          <q>…encounters with cats, estimated to kill 2.4 billion birds a year.</q>
+        </div>
+      </article>
+
+      <article class="card" data-view="village" data-verdict="unverified">
+        <blockquote>The village of Ballymagash has 412 residents.</blockquote>
+        <p class="verdict"><b>Unverified</b></p>
+        <p>Found 2 news reports or research papers, but no official or fact-check source. Clarity needs one of those before it gives a verdict.</p>
+        <div class="source against">
+          <p><b>Contradicts</b> <a href="https://www.rte.ie/archives/2018/0208/939293-could-this-be-clonme/">RTÉ Archives: Clonmel, County Tipperary</a></p>
+          <p class="meta">rte.ie · News report · 2018-02-08</p>
+          <q>'Ballymagash' was born out of the earlier satirical programme 'Hall's Pictorial Weekly' which featured the fictional village.</q>
+        </div>
+      </article>
+
+      <article class="card" data-view="rugby" data-verdict="not_checkable">
+        <blockquote>Ireland will win the next Rugby World Cup.</blockquote>
+        <p class="verdict"><b>Not checkable</b></p>
+        <p>This is a prediction about a future Rugby World Cup result.</p>
+      </article>
+
+      <div class="state" data-view="start" hidden>
+        <p class="fake-button">Check claims on this page</p>
+        <p>Nothing has been read yet. Checking starts when you press the button.</p>
+      </div>
+
+      <div class="state" data-view="checking" hidden>
+        <p class="fake-button">Stop</p>
+        <div class="card waiting"><blockquote>The national minimum wage in Ireland rose to €13.50 an hour in January 2025.</blockquote><p>Checking sources…</p></div>
+        <div class="card waiting"><blockquote>Wind turbines kill more birds than cats do.</blockquote><p>Checking sources…</p></div>
+        <div class="card waiting"><blockquote>The village of Ballymagash has 412 residents.</blockquote><p>Checking sources…</p></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<section class="verdicts" id="verdicts">
+  <h2>Five possible answers</h2>
+  <dl>
+    <div data-verdict="supported"><dt>Supported</dt><dd>An official source or fact-checker backs the claim.</dd></div>
+    <div data-verdict="contradicted"><dt>Contradicted</dt><dd>An official source or fact-checker says otherwise.</dd></div>
+    <div data-verdict="misleading"><dt>Misleading</dt><dd>The claim leaves out something that changes its meaning. This one needs two independent sources.</dd></div>
+    <div data-verdict="unverified"><dt>Unverified</dt><dd>Nothing good enough was found to settle it.</dd></div>
+    <div data-verdict="not_checkable"><dt>Not checkable</dt><dd>An opinion, a prediction or a matter of taste.</dd></div>
+  </dl>
+</section>
+
+<section class="rule">
+  <div class="wide">
+    <h2>It would rather say nothing than&nbsp;guess</h2>
+    <div class="columns">
+      <p>We asked Clarity about Ballymagash, a village invented for Irish television. It found RTÉ calling the place fictional and still answered <strong>Unverified</strong>.</p>
+      <p>That's the rule working. News reports are shown to you, but they never settle a claim. Without an official source or a fact-check that points one way, there is no verdict.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sources" id="sources">
+  <div class="wide">
+    <h2>Not every source counts the&nbsp;same</h2>
+    <div class="tier">
+      <h3>Can settle a claim</h3>
+      <div>
+        <p class="names">WHO, NASA, Ireland's CSO, gov.ie, UK legislation, the European Central Bank, Cochrane, The&nbsp;Lancet</p>
+        <p class="names">Full Fact, FactCheck.org, Snopes, PolitiFact, Reuters, AP</p>
+        <p>Official bodies, leading journals and established fact-checkers.</p>
+      </div>
+    </div>
+    <div class="tier">
+      <h3>Shown, but never enough</h3>
+      <div>
+        <p class="names">RTÉ, BBC, The Irish Times, The Guardian, PubMed</p>
+        <p>News reports, and single research papers.</p>
+      </div>
+    </div>
+    <div class="tier">
+      <h3>Never used</h3>
+      <div>
+        <p class="names">Blogs, forums, social media, AI-written text</p>
+        <p>Clarity reads only from a fixed list of sites. <a href="https://github.com/Boann-Tech/Clarity/blob/main/backend/app/sources.py">Read the full list</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="privacy" id="privacy">
+  <div class="wide">
+    <h2>What leaves your browser</h2>
+    <div class="columns">
+      <div>
+        <p>To check a sentence, Clarity sends the sentence itself with the page's title, site name and date. The date is how it knows which August an article means.</p>
+        <p>It never sends the page's full address, the rest of the article, your cookies or your history.</p>
+        <p>It goes to a backend you run, which passes it to the AI model and search engines you choose. Nothing goes through us.</p>
+      </div>
+      <figure>
+        <pre><code>{
+  "claims": [
+    "Prices fell by 0.2% in August."
+  ],
+  "context": {
+    "title": "Inflation eases again",
+    "site": "news.example",
+    "published_date": "2024-09-12"
+  }
+}</code></pre>
+        <figcaption>A complete request, with made-up content. If you set an access token, that goes with it.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="setup" id="setup">
+  <div class="wide">
+    <h2>Set it up</h2>
+    <p class="lead">Clarity is at version 0.2 and isn't in the Chrome Web Store yet, so there's some setup. You need Docker, Node.js and a key for an AI model. A model running on your own machine works too.</p>
+    <ol>
+      <li id="stepBackend">
+        <h3>Start the backend</h3>
+        <div>
+          <pre><code>git clone https://github.com/Boann-Tech/Clarity
+cd Clarity/backend
+cp .env.example .env</code></pre>
+          <p>Put your AI model's details in <code>.env</code>, then start it:</p>
+          <pre><code>docker compose up --build</code></pre>
+        </div>
+      </li>
+      <li>
+        <h3>Build the extension</h3>
+        <div>
+          <p>In a second terminal, in the <code>Clarity</code> folder:</p>
+          <pre><code>npm install
+npm run build</code></pre>
+        </div>
+      </li>
+      <li>
+        <h3>Load it in Chrome</h3>
+        <div>
+          <p>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>. Click <strong>Load unpacked</strong> and choose the <code>dist</code> folder.</p>
+        </div>
+      </li>
+      <li id="connect">
+        <h3>Connect the two</h3>
+        <div>
+          <p>Click the Clarity icon, open <strong>Settings</strong> and enter this backend address:</p>
+          <pre><code id="address">http://localhost:8080</code></pre>
+          <p>If the backend has an access token, paste that in too. Click <strong>Test connection</strong>, then <strong>Save</strong>.</p>
+        </div>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<footer>
+  <div class="wide">
+    <p>Built by <a href="https://boanntech.com">BoannTech</a> in Dundalk, Co. Louth.</p>
+    <p><a href="https://github.com/Boann-Tech/Clarity">Source on GitHub</a> <a href="https://github.com/Boann-Tech/Clarity/issues">Report a wrong verdict</a></p>
+  </div>
+</footer>
+</body>
+</html>

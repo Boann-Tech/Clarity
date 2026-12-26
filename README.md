@@ -116,6 +116,7 @@ python3.12 -m piptools compile --generate-hashes --allow-unsafe --output-file re
 - `POST /api/check` — Check a claim. Request: `{"claim": "..."}` → Response with citations and assessment
 - `POST /api/check/batch` — Check 1–10 claims in one request. Request: `{"claims": ["...", ...]}` → `{"results": [...]}` in input order; charges one rate-limit unit per uncached claim
 - `GET /api/health` — Health check
+- `GET /` — The landing page, with the address to enter in the extension's Settings
 - `GET /api/metrics` — Per-process operational counters (see [Operational metrics](#operational-metrics) below)
 
 **Evidence pipeline:** Normalize claim → LLM-generated search queries → Look up official statistics and search, trying a further query only if the last found too few authoritative pages → If no trusted source settles the claim, search once more for published fact checks → Merge and deduplicate candidate URLs *before* fetching (a URL surfaced by more than one generated query is fetched and classified once, not once per query) → Fetch pages → Extract relevant passages → Classify source tier → Deduplicate and rank → the configured LLM classifies passages and synthesizes a constrained verdict. The "misleading" verdict's 2-independent-sources rule also collapses citations under common ownership (e.g. bbc.co.uk/bbc.com, or PolitiFact/its owner the Poynter Institute) so they can't satisfy the requirement together.
@@ -222,7 +223,8 @@ backend/app/
 ├── text.py                  — Page text and the passage that bears on a claim
 ├── llm.py                   — Model calls: normalise, classify, explain
 ├── verdict.py               — Verdict rules
-└── sources.py               — Curated source registry
+├── sources.py               — Curated source registry
+└── site/                    — The landing page: plain HTML, CSS and one script, no build step
 ```
 
 Key design decisions:

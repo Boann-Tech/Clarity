@@ -5,6 +5,7 @@ Endpoints:
   POST /api/check/batch  — Check 1–10 claims in one request (ordered results,
                            cache-first, one rate-limit unit per uncached claim)
   GET  /api/health       — Health check
+  GET  /                 — The landing page (app/site)
 
 Evidence-first invariant is enforced at the serialisation boundary:
 no verdict without at least one qualifying citation URL.
@@ -18,9 +19,12 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.cache import build_response_cache
 from app.config import settings
@@ -466,3 +470,33 @@ async def check_batch(
         )
         raise first from failures
     return BatchCheckResponse(request_id=request_id, results=[r for r in results if r is not None])
+
+
+# ── Landing page ──
+
+SITE_DIR = Path(__file__).parent / "site"
+# The page loads nothing from other sites and has no inline scripts or styles.
+SITE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+class _SiteAssets(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(SITE_HEADERS)
+        return response
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def landing_page():
+    return FileResponse(SITE_DIR / "index.html", headers=SITE_HEADERS)
+
+
+app.mount("/assets", _SiteAssets(directory=SITE_DIR / "assets"), name="assets")
